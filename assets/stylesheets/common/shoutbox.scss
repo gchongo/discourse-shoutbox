@@ -1392,9 +1392,9 @@
     position: relative;
   }
 
-  .shoutbox__reply-col {
-    display: contents;
-  }
+  // (the column's display: contents and the bar's grid placement live in
+  // the scoped rules above and apply at every width — unscoped copies here
+  // also flattened the detail page's compose, which reuses both classes)
 
   .shoutbox__reply-my-avatar {
     grid-column: 1;
@@ -1413,13 +1413,6 @@
     border: none;
     border-radius: 0;
     box-shadow: none;
-  }
-
-  .shoutbox__reply-bar {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    margin-top: 0.4em;
-    flex-wrap: wrap;
   }
 
   .shoutbox__reply-actions {
@@ -1692,6 +1685,20 @@
   font-size: var(--font-0);
   padding: 0.35em 1.1em;
   align-self: center;
+}
+
+// this row reuses the reply modal's column and bar classes, but here the
+// column must stay a real stacked box (input above the toolbar): the modal
+// flattens the same class, and unscoped copies of that rule still sit in a
+// theme component whose stylesheet loads after this one — the extra class
+// outranks them whatever the load order
+.shoutbox__detail-compose .shoutbox__reply-col {
+  display: block;
+}
+
+.shoutbox__detail-compose .shoutbox__reply-bar {
+  margin-top: 0.55em;
+  flex-wrap: nowrap;
 }
 
 
