@@ -1574,8 +1574,9 @@
 
 .shoutbox-detail__stats {
   grid-column: 1 / -1;
-  // aligned with the detail content column (avatar 2.8em + gap 0.7em)
-  margin-left: 3.5em;
+  // the first slot starts exactly where the content column starts (avatar
+  // 2.5em + gap 0.75em of the card font = the root font, hence rem)
+  margin-left: 3.25rem;
   justify-content: flex-end;
 
   .number {
@@ -1615,6 +1616,10 @@
   .shoutbox-detail__stat {
     width: 3.4em;
     justify-content: flex-start;
+    // the same flex centering as the comment button beside it — laid out as
+    // plain inline content, the icon sat 1px above the button's
+    display: inline-flex;
+    align-items: center;
   }
 
   .number {
@@ -2165,10 +2170,12 @@
   border-top: none;
   border-bottom: none;
   margin-top: 0;
-  // the strip aligns with the content column (avatar 2.5em + gap 0.75em),
-  // not with the card edge
-  margin-left: 3.25em;
-  padding: 0 1em 0.5em;
+  // the strip's first slot starts exactly where the content column starts
+  // (avatar 2.5em + gap 0.75em, in the card's font = the root font). rem,
+  // not em: this element's own font is the smaller stats font, and an em
+  // offset silently shrank by ~7px; no left padding for the same reason
+  margin-left: 3.25rem;
+  padding: 0 1em 0.5em 0;
   // one font for icons, numbers and the time — same as the topic cards'
   // stats row (jt-text-sm + tabular digits + muted)
   font-size: var(--jt-text-sm, var(--font-down-1));
@@ -2191,6 +2198,12 @@
     width: 3.4em;
     justify-content: flex-start;
     gap: 0.3em;
+    // a bare <button> keeps the browser's 6px side padding while the span
+    // stats have none — that pushed the reply/like icons off their slots
+    // and made the icon intervals uneven; stretch keeps the whole strip
+    // height clickable now that the padding is gone
+    padding: 0;
+    align-self: stretch;
   }
 }
 

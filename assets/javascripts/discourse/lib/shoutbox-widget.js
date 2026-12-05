@@ -80,7 +80,7 @@ function loadMessages(afterId = 0) {
         if (h) {
           setTimeout(() => {
             widgets.forEach((w) => {
-              const row = w.els.list.querySelector(`[data-id="${h[1]}"]`);
+              const row = w.els?.list?.querySelector?.(`[data-id="${h[1]}"]`);
               if (row) {
                 row.scrollIntoView({ block: "center" });
                 row.classList.add("shoutbox__item--new");
@@ -115,7 +115,12 @@ function applyNewReply(m) {
         const btn = w.els?.list?.querySelector?.(
           `[data-id="${m.reply_to_id}"] .shoutbox__comment-btn`,
         );
-        const label = btn?.querySelector(".number");
+        // the first reply of a message gives its comment button a number
+        let label = btn?.querySelector(".number");
+        if (btn && !label) {
+          label = el("span", "number");
+          btn.appendChild(label);
+        }
         if (label) {
           label.textContent = String(pm.reply_count);
         }
@@ -124,14 +129,20 @@ function applyNewReply(m) {
   }
   messages.set(m.id, m);
   lastSeenId = Math.max(lastSeenId, m.id);
-  widgets.forEach((w) => w.insertReplyRow?.(m));
+  widgets.forEach((w) => w.insertReplyRow?.(m, { own: true }));
 }
 
-const startShared = () => {
+// The shared store's engine: the "/shoutbox" MessageBus subscription and the
+// 60s catch-up poll, plus (unless `load` is off) the first pull of the feed
+// list. A surface that fetches its own data — the detail page — passes
+// `load: false`: it still needs the live events, which is what makes it
+// update without a reload.
+const startShared = ({ load = true } = {}) => {
   if (!busStarted) {
     busStarted = true;
 
-    const messageBus = container()?.lookup("service:message-bus");
+    const messageBus =
+      container()?.lookup("service:message-bus") || window.MessageBus;
     if (messageBus) {
       messageBus.subscribe("/shoutbox", (data) => {
         if (data?.type === "created" && data.message) {
@@ -204,25 +215,28 @@ const startShared = () => {
         } else if (data?.type === "deleted" && messages.has(data.id)) {
           const dead = messages.get(data.id);
           messages.delete(data.id);
+          // settle the parent's count ONCE, before any row goes: several
+          // widgets may be mounted (the detail page registers two), and
+          // they all repaint their counters from this one shared number
+          const pm = dead?.reply_to_id ? messages.get(dead.reply_to_id) : null;
+          if (pm && pm.reply_count > 0) {
+            pm.reply_count -= 1;
+          }
           widgets.forEach((w) => {
-            w.removeRow(data.id);
-            if (dead?.reply_to_id) {
-              const pm = messages.get(dead.reply_to_id);
-              if (pm && pm.reply_count > 0) {
-                pm.reply_count -= 1;
-                const btn = w.els.list?.querySelector?.(
-                  `[data-id="${dead.reply_to_id}"] .shoutbox__comment-btn`,
-                );
-                const label = btn?.querySelector(".number");
-                if (label) {
-                  if (pm.reply_count > 0) {
-                    label.textContent = String(pm.reply_count);
-                  } else {
-                    label.remove();
-                  }
+            if (pm) {
+              const btn = w.els.list?.querySelector?.(
+                `[data-id="${dead.reply_to_id}"] .shoutbox__comment-btn`,
+              );
+              const label = btn?.querySelector(".number");
+              if (label) {
+                if (pm.reply_count > 0) {
+                  label.textContent = String(pm.reply_count);
+                } else {
+                  label.remove();
                 }
               }
             }
+            w.removeRow(data.id);
           });
         }
       });
@@ -237,7 +251,7 @@ const startShared = () => {
     }
   }
 
-  if (!loading && !loaded) {
+  if (load && !loading && !loaded) {
     loading = true;
     loadMessages();
   }
@@ -3057,6 +3071,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
     if (!isNaN(date.getTime())) {
       const activity = el("span", "shoutbox-detail__stat --activity");
       const time = el("span", "relative-date");
+      // data-time (epoch ms) is what Discourse's 60s updateRelativeAge pass
+      // re-reads — without it the refresher renders "Invalid date"
+      time.dataset.time = date.getTime();
       time.textContent = relativeAge(date, { format: "tiny" });
       time.title = date.toLocaleString();
       activity.appendChild(time);
@@ -3065,12 +3082,12 @@ export function mountShoutboxDetail(rootEl, { id }) {
     parent.appendChild(stats);
   };
 
-  // buildRow (used for reply cards) expects the feed widget API — provide a
-  // detail-scoped stub: re-renders the tree instead of touching a feed list
   // buildRow (used for reply cards) expects the feed widget API — the detail
   // widget implements the slice of it that bus events and the POST-response
   // path (applyNewReply) need, so the conversation updates INSTANTLY like a
-  // core post page instead of waiting for a manual refresh
+  // core post page instead of waiting for a manual refresh. It is registered
+  // in the shared widgets set below; unregistered, every shared path skips
+  // this page and a new reply only shows up after a reload.
   const widget = {
     rootEl,
     variant: "detail",
@@ -3078,12 +3095,13 @@ export function mountShoutboxDetail(rootEl, { id }) {
     destroyed: false,
     refresh: () => {},
     appendRow: () => {},
-    // a new reply landed whose parent is inside THIS conversation — insert
-    // the card in place when its branch is visible, otherwise just refresh
-    // the collapsed toggle's count. The caller (bus handler or
-    // applyNewReply) has ALREADY bumped the parent's reply_count on the
-    // shared message object — this must not bump it again.
-    insertReplyRow: (m) => {
+    // a new reply landed whose parent is inside THIS conversation — put the
+    // card in place, newest first like the list itself. The caller (bus
+    // handler or applyNewReply) has ALREADY bumped the parent's reply_count
+    // on the shared message object — this must not bump it again. `own`
+    // marks the viewer's own post (the POST response): the branch it lands
+    // in opens, so the reply is on screen right away.
+    insertReplyRow: (m, { own = false } = {}) => {
       if (state.destroyed || !m?.reply_to_id) {
         return;
       }
@@ -3102,39 +3120,61 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (!messages.has(m.id)) {
         messages.set(m.id, m);
       }
-      const pm = isRootReply ? current : parentRow;
+      const card = (depth) => {
+        const li = buildRow(widget, m, {});
+        li.classList.add(`shoutbox__reply-${depth}`);
+        li.style.marginLeft = "0";
+        return li;
+      };
       if (isRootReply) {
         // the root card lives outside the list — bump its stat directly
         const stat = parent.querySelector(".shoutbox__comment-stat .number");
-        if (stat && pm) {
-          stat.textContent = String(pm.reply_count);
+        if (stat && current) {
+          stat.textContent = String(current.reply_count);
         }
-        // newest direct comment = largest id = last position in the list
-        const li = buildRow(widget, m, {});
-        li.classList.add("shoutbox__reply-l1");
-        li.style.marginLeft = "0";
-        listEl.querySelector(":scope > .shoutbox__detail-children")?.appendChild(
-          li,
-        );
+        const children = listEl.querySelector(":scope > .shoutbox__detail-children");
+        if (!children) {
+          // the conversation had no comments yet (the placeholder is up) —
+          // the registry already holds the reply, so build the list from it
+          renderReplyList(currentReplies);
+          return;
+        }
+        children.prepend(card("l1"));
         return;
       }
-      const li0 = rootEl.querySelector(`[data-id="${m.reply_to_id}"]`);
-      const toggle = li0?.nextElementSibling;
-      const branch =
-        toggle?.classList?.contains("shoutbox__replies-more") &&
-        toggle.nextElementSibling?.classList?.contains("shoutbox__replies-branch")
-          ? toggle.nextElementSibling
-          : null;
-      if (branch) {
-        const li = buildRow(widget, m, {});
-        li.classList.add("shoutbox__reply-l2");
-        li.style.marginLeft = "0";
-        branch.appendChild(li);
-      } else if (toggle) {
-        // branch collapsed — the card will appear when it's expanded
-        toggle.textContent = i18n("shoutbox.show_replies", {
-          n: pm ? pm.reply_count : 1,
-        });
+      // a reply to a comment: the registry learns it FIRST (newest at the
+      // front, like every branch), so it is built even when the branch is
+      // only opened later
+      kids.set(m.reply_to_id, [m, ...(kids.get(m.reply_to_id) || [])]);
+      const parentLi = listEl.querySelector(`[data-id="${m.reply_to_id}"]`);
+      if (!parentLi) {
+        return; // the comment sits inside a branch of its own that is closed
+      }
+      // a comment that has replies is followed by its toggle row, and by the
+      // branch container while that is open
+      let toggle = parentLi.nextElementSibling;
+      if (!toggle?.classList?.contains("shoutbox__replies-more")) {
+        // the comment's first reply — give it a toggle row
+        toggle = buildToggle(parentRow);
+        if (!toggle) {
+          return;
+        }
+        parentLi.after(toggle);
+      }
+      // "open" means a branch container really sits behind the toggle row
+      const branch = toggle.nextElementSibling;
+      if (
+        expandedBranches.has(m.reply_to_id) &&
+        branch?.classList.contains("shoutbox__replies-branch")
+      ) {
+        branch.prepend(card("l2"));
+      } else {
+        expandedBranches.delete(m.reply_to_id);
+        if (own) {
+          expandBranch(m.reply_to_id, toggle);
+        } else {
+          toggleLabels.get(m.reply_to_id)?.();
+        }
       }
     },
     // an edited message: replace the row in place, keep its depth class
@@ -3152,6 +3192,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
         return;
       }
       Object.assign(r, m);
+      // one shared object per message: later count bumps land on whatever
+      // the shared store holds, and the branch builders render from `r`
+      messages.set(m.id, r);
       const old = listEl.querySelector(`[data-id="${m.id}"]`);
       if (old) {
         const li = buildRow(widget, m, {});
@@ -3167,6 +3210,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     // a deleted message: drop the row, its toggle and its visible branch
     removeRow: (mid) => {
       const idx = currentReplies.findIndex((r) => r.id === mid);
+      const dead = idx >= 0 ? currentReplies[idx] : null;
       if (idx >= 0) {
         currentReplies.splice(idx, 1);
       }
@@ -3179,8 +3223,47 @@ export function mountShoutboxDetail(rootEl, { id }) {
           if (branch?.classList?.contains("shoutbox__replies-branch")) {
             branch.remove();
           }
+          expandedBranches.delete(mid);
+          toggleLabels.delete(mid);
         }
         row.remove();
+      }
+      if (!dead) {
+        return;
+      }
+      // the registry forgets it too, or a reopened branch would rebuild it
+      const siblings = kids.get(dead.reply_to_id);
+      if (siblings) {
+        kids.set(
+          dead.reply_to_id,
+          siblings.filter((r) => r.id !== mid),
+        );
+      }
+      if (dead.reply_to_id === Number(id)) {
+        // the root's comment stat sits outside the list, where the shared
+        // bus handler cannot repaint it — mirror it here
+        const stat = parent.querySelector(".shoutbox__comment-stat .number");
+        if (stat && current) {
+          stat.textContent = String(current.reply_count);
+        }
+        return;
+      }
+      // the parent comment's toggle row follows its card
+      const parentLi = listEl.querySelector(`[data-id="${dead.reply_to_id}"]`);
+      const toggle = parentLi?.nextElementSibling;
+      if (!toggle?.classList?.contains("shoutbox__replies-more")) {
+        return;
+      }
+      if ((kids.get(dead.reply_to_id) || []).length === 0) {
+        // its last reply is gone — the toggle row goes with the branch
+        if (toggle.nextElementSibling?.classList.contains("shoutbox__replies-branch")) {
+          toggle.nextElementSibling.remove();
+        }
+        toggle.remove();
+        toggleLabels.delete(dead.reply_to_id);
+        expandedBranches.delete(dead.reply_to_id);
+      } else {
+        toggleLabels.get(dead.reply_to_id)?.();
       }
     },
     // the parent card's like count lives outside the list — re-render it
@@ -3195,10 +3278,96 @@ export function mountShoutboxDetail(rootEl, { id }) {
     showError: () => {},
   };
 
+  // shared paths (applyNewReply, the bus handlers) only reach registered
+  // widgets — this is what makes the page update without a reload
+  widgets.add(widget);
+  // live events for this page too; no feed pull — the sidebar fetch below
+  // brings its own data
+  startShared({ load: false });
+
   let currentReplies = [];
+  // direct replies of every comment on the page (comment id → cards). The
+  // initial render fills it and insertReplyRow/removeRow keep it current, so
+  // a branch opened later still builds the replies that arrived after load
+  const kids = new Map();
   // ids of comments whose replies branch is expanded — lives across
   // renderReplyList calls so bus-driven re-renders keep branches open
   const expandedBranches = new Set();
+  // comment id → refreshes its "Show replies (N)" / "Hide replies" label
+  const toggleLabels = new Map();
+
+  // open a comment's branch in place: the container is built from the
+  // registry and lands right after the toggle row (no full re-render, no
+  // scroll jump) — the toggle click and a freshly posted reply both use it
+  const expandBranch = (commentId, toggle) => {
+    expandedBranches.add(commentId);
+    const branch = el("div", "shoutbox__replies-branch");
+    fillBranch(commentId, branch);
+    toggle.after(branch);
+    toggleLabels.get(commentId)?.();
+  };
+
+  // one toggle row under a comment card: collapsed = "Show replies (N)",
+  // expanded = "Hide replies"
+  const buildToggle = (m) => {
+    const kidCount = () => (kids.get(m.id) || []).length;
+    if (!kidCount()) {
+      return null;
+    }
+    const row = el("button", "shoutbox__replies-more");
+    row.type = "button";
+    const setLabel = () => {
+      row.textContent = expandedBranches.has(m.id)
+        ? i18n("shoutbox.hide_replies")
+        : i18n("shoutbox.show_replies", { n: kidCount() });
+    };
+    setLabel();
+    row.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (expandedBranches.has(m.id)) {
+        expandedBranches.delete(m.id);
+        row.nextElementSibling?.remove();
+      } else {
+        expandBranch(m.id, row);
+      }
+      setLabel();
+    });
+    toggleLabels.set(m.id, setLabel);
+    return row;
+  };
+
+  // branch container — the indent is set INLINE on purpose: theme CSS
+  // boxes load after plugin CSS and stomp margins, so the reply
+  // indentation the user asked for must not live in the cascade
+  const makeBranch = () => {
+    const branch = el("div", "shoutbox__replies-branch");
+    branch.style.marginLeft = "1.6em";
+    branch.style.paddingLeft = "0.7em";
+    return branch;
+  };
+
+  // one expanded level: every child card gets the indented l2 treatment
+  // and the "Replying to @who" tag (they are answering someone specific);
+  // children with their own replies carry the next toggle row
+  const fillBranch = (parentId, container) => {
+    for (const c of kids.get(parentId) || []) {
+      const li = buildRow(widget, c, {});
+      li.classList.add("shoutbox__reply-l2");
+      // the branch container owns the indent (1.6em inline per level) —
+      // zero the card's own --reply margin so depth stacks cleanly
+      li.style.marginLeft = "0";
+      container.appendChild(li);
+      const toggle = buildToggle(c);
+      if (toggle) {
+        container.appendChild(toggle);
+        if (expandedBranches.has(c.id)) {
+          const branch = makeBranch();
+          fillBranch(c.id, branch);
+          toggle.after(branch);
+        }
+      }
+    }
+  };
 
   // ONE card holds the whole conversation: the parent message (a full
   // buildRow card) with its DIRECT comments embedded inside it as
@@ -3209,6 +3378,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
   const renderReplyList = (replies) => {
     currentReplies = replies;
     listEl.replaceChildren();
+    // rebuilt from scratch: the live paths (insertReplyRow / removeRow) keep
+    // these current from here on
+    kids.clear();
+    toggleLabels.clear();
     if (replies.length === 0) {
       listEl.appendChild(
         el("div", "shoutbox__detail-empty", i18n("shoutbox.detail_empty")),
@@ -3222,7 +3395,6 @@ export function mountShoutboxDetail(rootEl, { id }) {
     // missing from the payload (deleted mid-tree) still shows as a root
     // rather than vanishing. The parent message itself is rendered once by
     // renderParent() above — the list holds comments ONLY (no parent copy).
-    const kids = new Map();
     const roots = [];
     for (const r of replies) {
       if (r.reply_to_id === Number(id) || !replies.some((x) => x.id === r.reply_to_id)) {
@@ -3234,71 +3406,6 @@ export function mountShoutboxDetail(rootEl, { id }) {
       }
     }
     const wrap = el("div", "shoutbox__detail-children");
-
-    // one toggle row under a comment card: collapsed = "Show replies (N)",
-    // expanded = "Hide replies" — the branch is built/removed in place, no
-    // full re-render (and no scroll jump)
-    const buildToggle = (m) => {
-      const kidCount = (kids.get(m.id) || []).length;
-      if (!kidCount) {
-        return null;
-      }
-      const row = el("button", "shoutbox__replies-more");
-      row.type = "button";
-      const setLabel = () => {
-        row.textContent = expandedBranches.has(m.id)
-          ? i18n("shoutbox.hide_replies")
-          : i18n("shoutbox.show_replies", { n: kidCount });
-      };
-      setLabel();
-      row.addEventListener("click", (event) => {
-        event.stopPropagation();
-        if (expandedBranches.has(m.id)) {
-          expandedBranches.delete(m.id);
-          row.nextElementSibling?.remove();
-        } else {
-          expandedBranches.add(m.id);
-          const branch = el("div", "shoutbox__replies-branch");
-          fillBranch(m.id, branch);
-          row.after(branch);
-        }
-        setLabel();
-      });
-      return row;
-    };
-
-    // branch container — the indent is set INLINE on purpose: theme CSS
-    // boxes load after plugin CSS and stomp margins, so the reply
-    // indentation the user asked for must not live in the cascade
-    const makeBranch = () => {
-      const branch = el("div", "shoutbox__replies-branch");
-      branch.style.marginLeft = "1.6em";
-      branch.style.paddingLeft = "0.7em";
-      return branch;
-    };
-
-    // one expanded level: every child card gets the indented l2 treatment
-    // and the "Replying to @who" tag (they are answering someone specific);
-    // children with their own replies carry the next toggle row
-    const fillBranch = (parentId, container) => {
-      for (const c of kids.get(parentId) || []) {
-        const li = buildRow(widget, c, {});
-        li.classList.add("shoutbox__reply-l2");
-        // the branch container owns the indent (1.6em inline per level) —
-        // zero the card's own --reply margin so depth stacks cleanly
-        li.style.marginLeft = "0";
-        container.appendChild(li);
-        const toggle = buildToggle(c);
-        if (toggle) {
-          container.appendChild(toggle);
-          if (expandedBranches.has(c.id)) {
-            const branch = makeBranch();
-            fillBranch(c.id, branch);
-            toggle.after(branch);
-          }
-        }
-      }
-    };
 
     for (const r of roots) {
       const li = buildRow(widget, r, {});
@@ -3364,6 +3471,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     rootEl,
     destroy: () => {
       state.destroyed = true;
+      widgets.delete(widget);
       widgets.delete(sideWidget);
       rootEl.classList.remove("shoutbox-page-grid");
     },
