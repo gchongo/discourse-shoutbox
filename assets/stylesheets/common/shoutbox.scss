@@ -1104,16 +1104,60 @@
   position: relative;
   width: 100%;
   max-width: 36em;
-  max-height: 85dvh;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
+  // spare height (a popover's min-height, see below) falls above the thread,
+  // so the composer keeps its place on the dialog's bottom edge
+  justify-content: flex-end;
   background: var(--jt-surface-raised, var(--secondary));
   border: 1px solid var(--jt-border, var(--primary-low));
   border-radius: var(--jt-radius-lg);
   padding: 1.15em 1.3em 1.2em;
 }
 
+// the dialog is a fixed frame — the thread inside is what scrolls, so the
+// corner × can simply be absolute (a child of a scrolling box scrolls away
+// with it) and the composer can pin itself to the thread's bottom edge.
+// (0,2,0) on purpose: the theme layer repeats the dialog's phone rule
+// (max-height / overflow-y: auto) AFTER this sheet, so the frame has to
+// out-rank it at every width. max-height is content-box on this box: the
+// dialog's own padding and border come off it, so the whole card stays
+// within 85dvh on short screens
+.shoutbox__reply-overlay .shoutbox__reply {
+  max-height: calc(85dvh - 2.35em - 2px);
+  overflow: hidden;
+}
+
+// corner ×: its icon sits in the same right inset as the publish arrow below.
+// Painted in the dialog's own surface — the thread scrolls underneath it
+.shoutbox__reply .shoutbox__reply-close {
+  position: absolute;
+  top: 0.55em;
+  right: 1.3em;
+  z-index: 2;
+  width: 2.125em;
+  height: 2.125em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  border: none;
+  background: var(--jt-surface-raised, var(--secondary));
+  color: var(--shoutbox-muted);
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--jt-radius-pill, var(--shoutbox-radius-pill));
+
+  .d-icon {
+    width: 1.15em;
+    height: 1.15em;
+  }
+
+  &:hover {
+    color: var(--shoutbox-accent);
+    background: var(--shoutbox-hover);
+  }
+}
 
 .shoutbox__reply-thread {
   display: grid;
@@ -1121,6 +1165,27 @@
   // air between the avatar rail and the name/content column (X)
   column-gap: 1em;
   margin-top: 0.4em;
+  // the dialog's scroll region: it reaches into the dialog's right padding
+  // so the composer's toolbar runs edge to edge, and the padding goes back
+  // inside for the message text. min-height 0 lets a flex item shrink to the
+  // dialog's max-height
+  margin-right: -1.3em;
+  padding-right: 1.3em;
+  min-height: 0;
+  overflow-y: auto;
+  // the composer's right edge sits flush on the scrollport edge, and layout
+  // rounding can push it a fraction of a pixel past it — which would summon a
+  // horizontal scrollbar under the composer
+  overflow-x: clip;
+  // no scrollbar of its own: a space-taking (classic) one appears only once
+  // the thread overflows, and would then nudge the composer — and with it the
+  // publish arrow — off the corner ×'s axis. The text cut off at the
+  // composer's top edge is the scroll cue
+  scrollbar-width: none;
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 // the two avatars share one vertical axis; the lineage line fills whatever
@@ -1170,6 +1235,8 @@
   gap: 0.5em;
   flex-wrap: nowrap;
   min-width: 0;
+  // keeps the name row clear of the corner ×
+  padding-right: 2.6em;
 }
 
 .shoutbox__reply-name {
@@ -1203,8 +1270,9 @@
 
 .shoutbox__reply-compose {
   // X-style compose: my avatar rides the parent's avatar axis (the rail
-  // column), the bar spans the full card width, Cancel/Reply on the next
-  // line — pulls left out of the content column to reach the rail
+  // column), the toolbar bar spans the full card width with the publish
+  // arrow at its right end — pulls left out of the content column to reach
+  // the rail
   margin-left: -3.5em;
   margin-right: -1.3em;
   margin-top: 1.15em;
@@ -1212,6 +1280,22 @@
   grid-template-columns: 2.5em minmax(0, 1fr);
   column-gap: 1em;
   position: relative;
+}
+
+// pinned composer: the compose is the last block inside the scrolling thread
+// and sticks to its bottom edge — the input and the publish arrow stay on
+// screen while the parent message scrolls above them, and rest in their
+// natural place (flush under the parent card) once the thread is scrolled to
+// the end or needs no scrolling at all.
+// (0,3,0): the theme bridge carries this same compose rule at (0,2,0) with
+// position: relative — only a higher specificity out-ranks it, whatever the
+// sheet order
+.shoutbox__reply-overlay .shoutbox__reply .shoutbox__reply-compose {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  // covers the message text passing underneath
+  background: var(--jt-surface-raised, var(--secondary));
 }
 
 .shoutbox__reply .shoutbox__reply-col {
@@ -1242,14 +1326,6 @@
   grid-row: 2;
   margin-top: 0.4em;
   flex-wrap: wrap;
-}
-
-.shoutbox__reply-compose .shoutbox__reply-actions {
-  grid-column: 1 / -1;
-  grid-row: 3;
-  flex: 1 1 100%;
-  justify-content: center;
-  margin-left: 0;
 }
 
 .shoutbox__reply-compose .shoutbox__reply-my-avatar {
@@ -1312,11 +1388,45 @@
   }
 }
 
-.shoutbox__reply-actions {
-  margin-left: auto;
-  display: flex;
+// publish arrow: closes the toolbar row from the right, in the same box as
+// the toolbar buttons beside it — the filled glyph is the row's accent. The
+// right margin puts its icon as far from the edge as the row's first icon,
+// so the two ends of the row mirror each other
+.shoutbox__reply .shoutbox__reply-bar .shoutbox__reply-send {
+  flex: 0 0 auto;
+  margin: 0 1.3em 0 auto;
+  display: inline-flex;
   align-items: center;
-  gap: 0.6em;
+  justify-content: center;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--shoutbox-text);
+  font: inherit;
+  width: 2.125em;
+  height: 2.125em;
+  padding: 0;
+  border-radius: var(--jt-radius-sm, 0.5em);
+  cursor: pointer;
+
+  .d-icon {
+    width: 1.2em;
+    height: 1.2em;
+    fill: currentColor;
+  }
+
+  &:hover {
+    background: var(--shoutbox-hover);
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  &.is-posting {
+    opacity: 0.5;
+  }
 }
 
 
@@ -1350,35 +1460,42 @@
   }
 }
 
-.shoutbox__reply-topbar {
-  // desktop: the bottom bar owns Cancel/Reply — the header is mobile-only
-  display: none;
+// the reply modal's popovers hang off the dialog itself, not off the composer
+// inside the scrolling thread — the thread would clip them whenever it is
+// shorter than a popover (short parent message, small screen). Same spot
+// relative to the composer as on every other surface: 3em above its bottom
+// (the dialog's content bottom) plus the dialog's own bottom padding, and
+// starting where the composer starts
+.shoutbox__reply > .shoutbox__reply-emoji,
+.shoutbox__reply > .shoutbox__tag-pop {
+  bottom: 4.2em;
+  left: 1.3em;
+}
+
+// a popover reaches 12em + its own padding above that anchor, so a dialog
+// shorter than the whole stack grows while one is open (before the fixed
+// frame the popover simply hung over the page above the dialog). It also
+// clears the corner ×: below the ×'s bottom edge (2.675em) plus 0.5em of air,
+// a popover never reaches into it, however narrow the screen.
+// 4.2em anchor + 12.8em popover + 2.675em × + 0.5em air, less the dialog's
+// own vertical padding (min-height is content-box on this box)
+.shoutbox__reply:has(> .shoutbox__reply-emoji:not([hidden])),
+.shoutbox__reply:has(> .shoutbox__tag-pop:not([hidden])) {
+  min-height: 17.825em;
 }
 
 // phone: floating centered card (desktop reply modal style, per user
 // preference over the earlier full-screen takeover) — the card floats over
-// the dimmed page, Cancel/Reply live in the card's bottom bar
+// the dimmed page; the corner × and the toolbar's publish arrow close it
 @media (width < 40em) {
   .shoutbox__reply-overlay {
     padding: 1em;
     align-items: center;
   }
 
-  .shoutbox__reply {
-    height: auto;
-    max-height: 85dvh;
-    overflow-y: auto;
-    border-radius: var(--jt-radius-lg);
-    border: 1px solid var(--jt-border, var(--primary-low));
-  }
-
-  .shoutbox__reply-topbar {
-    display: none;
-  }
-
-  .shoutbox__reply-actions {
-    display: flex;
-  }
+  // (the dialog's height cap and clipping live in the (0,2,0) rule above and
+  // hold at every width — an unscoped copy here only lost to the theme
+  // layer's phone rule)
 
   // X-style reply compose: the avatar rides the parent's avatar axis, the
   // bar runs the full card width (顶格)
@@ -1413,12 +1530,6 @@
     border: none;
     border-radius: 0;
     box-shadow: none;
-  }
-
-  .shoutbox__reply-actions {
-    flex: 1 1 100%;
-    justify-content: flex-end;
-    margin-left: 0;
   }
 
   // lineage line bridging the parent card and the compose avatar
@@ -1960,6 +2071,12 @@
 // (7 buttons + counter + Post overflow ~438px phones at desktop sizes)
 @media (max-width: 30em) {
   .shoutbox__composer-btn {
+    width: 1.85em;
+    height: 1.85em;
+  }
+
+  // the reply modal's publish arrow shrinks with them
+  .shoutbox__reply .shoutbox__reply-bar .shoutbox__reply-send {
     width: 1.85em;
     height: 1.85em;
   }

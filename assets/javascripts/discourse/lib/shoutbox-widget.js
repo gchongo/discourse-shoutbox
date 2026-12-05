@@ -18,6 +18,12 @@ const container = () => window.Discourse?.__container__;
 const JT_EXPAND_SVG =
   '<svg class="fa d-icon d-icon-expand svg-icon fa-width-auto svg-string" width="1em" height="1em" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><use href="#jt-expand"></use></svg>';
 
+// The reply modal's publish arrow: Font Awesome's solid "reply", straight
+// from the site's sprite (the un-prefixed symbol). iconHTML("reply") would
+// resolve to the theme's outline replacement instead of the filled arrow.
+const REPLY_ICON_SVG =
+  '<svg class="fa d-icon d-icon-reply svg-icon" fill="currentColor" role="img" aria-hidden="true"><use href="#reply"></use></svg>';
+
 // ── shared store ─────────────────────────────────────────────────────────────
 
 const widgets = new Set();
@@ -1374,7 +1380,8 @@ function openRowMenu(widget, m, container) {
 // memos-style inline comment box under a message row: submit posts the
 // message as a reply (reply_to_id), rendered indented under its parent.
 // X-style reply modal, opened from the comment stat: the parent message on
-// top, viewer avatar + input + (image / emoji) icons + Reply pill below.
+// top, viewer avatar + input + (image / emoji) icons with the publish arrow at
+// the toolbar row's right end; the corner × closes.
 // Submitting closes the modal — the MessageBus "created" event bumps the
 // parent's count on every mounted feed.
 function openReplyModal(widget, m, opts = {}) {
@@ -1398,20 +1405,15 @@ function openReplyModal(widget, m, opts = {}) {
     }
   };
 
-  // mobile full-screen header: Cancel left, Post right (desktop hides it —
-  // its Cancel/Reply live in the bottom bar)
-  const topbar = el("div", "shoutbox__reply-topbar");
-  const topCancel = el("button", "shoutbox__reply-top-cancel");
-  topCancel.type = "button";
-  topCancel.textContent = i18n("shoutbox.cancel");
-  topCancel.addEventListener("click", close);
-  const topPost = el("button", "shoutbox__reply-top-post");
-  topPost.type = "button";
-  topPost.textContent = i18n("shoutbox.reply_send");
-  topPost.disabled = true;
-  topbar.appendChild(topCancel);
-  topbar.appendChild(topPost);
-  dialog.appendChild(topbar);
+  // close (×) pinned to the dialog's top-right corner — the only way to
+  // dismiss from inside the card (Esc and a tap on the backdrop still work)
+  const closeBtn = el("button", "shoutbox__reply-close");
+  closeBtn.type = "button";
+  closeBtn.title = i18n("shoutbox.close");
+  closeBtn.setAttribute("aria-label", i18n("shoutbox.close"));
+  closeBtn.innerHTML = iconHTML("xmark");
+  closeBtn.addEventListener("click", close);
+  dialog.appendChild(closeBtn);
 
   // X reply-thread: the parent author's avatar and mine share one vertical
   // rail, joined by a thin lineage line; the right column stacks the parent
@@ -1458,7 +1460,9 @@ function openReplyModal(widget, m, opts = {}) {
   main.appendChild(card);
 
   // reply composer: my avatar sits directly in front of the input (X), the
-  // lineage line above runs down the same axis to meet it
+  // lineage line above runs down the same axis to meet it. Last block in the
+  // thread on purpose — CSS sticks it to the thread's bottom edge while the
+  // parent message scrolls
   const compose = el("div", "shoutbox__reply-compose");
   if (viewer.avatar_template) {
     const my = el("img", "shoutbox__reply-my-avatar");
@@ -1517,7 +1521,9 @@ function openReplyModal(widget, m, opts = {}) {
   };
 
   const bar = el("div", "shoutbox__reply-bar");
-  const icons = buildComposerToolbar(ta, col, {
+  // popovers anchor to the dialog: anchored to the composer they would sit
+  // inside the scrolling thread, which clips them when it is the shorter one
+  const icons = buildComposerToolbar(ta, dialog, {
     pending,
     onUpload: () => {
       renderPreviews();
@@ -1526,19 +1532,15 @@ function openReplyModal(widget, m, opts = {}) {
   });
   bar.appendChild(icons);
 
-  const actions = el("div", "shoutbox__reply-actions");
-
-  const cancel = el("button", "shoutbox__edit-cancel");
-  cancel.type = "button";
-  cancel.textContent = i18n("shoutbox.cancel");
-  actions.appendChild(cancel);
-
-  const publish = el("button", "shoutbox__send");
+  // the publish arrow closes the toolbar row from the right (X-style); the
+  // old Cancel/Reply row is gone — the corner × dismisses
+  const publish = el("button", "shoutbox__reply-send");
   publish.type = "button";
-  publish.textContent = i18n("shoutbox.reply_send");
+  publish.title = i18n("shoutbox.reply_send");
+  publish.setAttribute("aria-label", i18n("shoutbox.reply_send"));
+  publish.innerHTML = REPLY_ICON_SVG;
   publish.disabled = true;
-  actions.appendChild(publish);
-  bar.appendChild(actions);
+  bar.appendChild(publish);
 
   col.appendChild(bar);
   compose.appendChild(col);
@@ -1552,12 +1554,10 @@ function openReplyModal(widget, m, opts = {}) {
   const update = () => {
     publish.disabled =
       ta.value.trim().length === 0 && !pending.some((p) => p.status === "done");
-    topPost.disabled = publish.disabled;
   };
   update();
   ta.addEventListener("input", update);
 
-  cancel.addEventListener("click", close);
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) {
       close();
@@ -1578,7 +1578,7 @@ function openReplyModal(widget, m, opts = {}) {
       return;
     }
     publish.disabled = true;
-    publish.textContent = i18n("shoutbox.posting");
+    publish.classList.add("is-posting");
     ajax("/shoutbox/messages.json", {
       type: "POST",
       data: { message: text, reply_to_id: m.id },
@@ -1592,15 +1592,15 @@ function openReplyModal(widget, m, opts = {}) {
         opts.onPosted?.();
       })
       .catch((err) => {
-        publish.disabled = false;
-        publish.textContent = i18n("shoutbox.reply_send");
+        publish.classList.remove("is-posting");
+        // back to whatever the input allows
+        update();
         window.alert(
           err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"),
         );
       });
   };
 
-  topPost.addEventListener("click", submit);
   publish.addEventListener("click", submit);
   ta.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) {
