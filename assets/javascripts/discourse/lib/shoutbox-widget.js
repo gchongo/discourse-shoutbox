@@ -1051,11 +1051,15 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   body.appendChild(text);
   // clicking ANYWHERE on the card opens the per-message detail page — the
   // card already advertises this with cursor: pointer (memos/X affordance).
-  // Links, buttons, the stats strip and the lightbox media keep their own
-  // behavior, and the in-place editor suppresses navigation entirely.
+  // Links, buttons, the avatar, the stats strip and the lightbox media keep
+  // their own behavior, and the in-place editor suppresses navigation
+  // entirely. The avatar (core's user card, via data-user-card) must never
+  // navigate: core positions that card on the clicked element once the
+  // profile has loaded, and a navigation has torn this row — and with it the
+  // avatar — down by then, dropping the card into the viewport's corner.
   li.addEventListener("click", (event) => {
     if (
-      event.target.closest("a, button, .shoutbox__media, .shoutbox__foot") ||
+      event.target.closest("a, button, [data-user-card], .shoutbox__media, .shoutbox__foot") ||
       li.classList.contains("shoutbox__item--editing")
     ) {
       return;
