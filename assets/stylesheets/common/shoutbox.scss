@@ -1132,7 +1132,10 @@
 // Painted in the dialog's own surface — the thread scrolls underneath it
 .shoutbox__reply .shoutbox__reply-close {
   position: absolute;
-  top: 0.55em;
+  // level with the parent's name row: that line box starts at the dialog's
+  // top padding + the thread's top margin (1.15em + 0.4em) and is one line
+  // (1.55em) tall — the button is centred on it
+  top: calc(1.15em + 0.4em + (1.55em - 2.125em) / 2);
   right: 1.3em;
   z-index: 2;
   width: 2.125em;
@@ -1475,13 +1478,13 @@
 // a popover reaches 12em + its own padding above that anchor, so a dialog
 // shorter than the whole stack grows while one is open (before the fixed
 // frame the popover simply hung over the page above the dialog). It also
-// clears the corner ×: below the ×'s bottom edge (2.675em) plus 0.5em of air,
-// a popover never reaches into it, however narrow the screen.
-// 4.2em anchor + 12.8em popover + 2.675em × + 0.5em air, less the dialog's
+// clears the corner ×: below the ×'s bottom edge (1.2625em + 2.125em) plus
+// 0.5em of air, a popover never reaches into it, however narrow the screen.
+// 4.2em anchor + 12.8em popover + 3.3875em × + 0.5em air, less the dialog's
 // own vertical padding (min-height is content-box on this box)
 .shoutbox__reply:has(> .shoutbox__reply-emoji:not([hidden])),
 .shoutbox__reply:has(> .shoutbox__tag-pop:not([hidden])) {
-  min-height: 17.825em;
+  min-height: 18.5375em;
 }
 
 // phone: floating centered card (desktop reply modal style, per user
