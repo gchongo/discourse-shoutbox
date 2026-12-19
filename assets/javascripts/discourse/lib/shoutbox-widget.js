@@ -644,9 +644,10 @@ function trackCarousel(wrap, refresh) {
 // single block (X-style). Every image sits in a slot of one height — the
 // stylesheet's — scaled to it at its own aspect ratio, never cropped. 1 image
 // is a lone slot; 2+ form a scroll-snap carousel (X's media carousel): the
-// current slot centred, its neighbours peeking in at the sides, with arrow
-// buttons. Every image opens the lightbox (click, or Enter / Space from the
-// keyboard).
+// first slide rests at the text's left edge, the last at its right edge, the
+// ones between centred in the card, and a slide travelling out is cut at the
+// card's edge. Arrow buttons move between those resting places. Every image
+// opens the lightbox (click, or Enter / Space from the keyboard).
 function buildMediaBlock(items) {
   const wrap = el("div", "shoutbox__media");
   const open = (idx) =>
@@ -716,13 +717,28 @@ function buildMediaBlock(items) {
   wrap.classList.add("shoutbox__media--carousel");
   const track = el("div", "shoutbox__media-track");
 
+  // A slide's left edge along the track, laid out — the scroll taken back
+  // out, and in exact px: the slides are fractions wide (each is its
+  // picture's shape), which offsetLeft would round away.
+  const layoutLeft = (slide) =>
+    slide.getBoundingClientRect().left -
+    track.getBoundingClientRect().left +
+    track.scrollLeft;
+
   // X behavior: the prev arrow hides on the first slide, the next arrow on
-  // the last — no dead ends. Re-run whenever the widths can change: image
-  // loads (ones without a stored size start at width 0) and resizes.
+  // the last — no dead ends. The last counts as reached once it is wholly in
+  // view: two slides that only just overflow the card need no arrow for the
+  // few pixels left. Re-run whenever the widths can change: image loads (ones
+  // without a stored size start at width 0) and resizes.
   const updateArrows = () => {
-    const max = track.scrollWidth - track.clientWidth - 1;
-    wrap.classList.toggle("is-start", track.scrollLeft <= 1);
-    wrap.classList.toggle("is-end", track.scrollLeft >= max);
+    const last = track.lastElementChild;
+    const lastRight = layoutLeft(last) + last.getBoundingClientRect().width;
+    const scrollLeft = track.scrollLeft;
+    const atEnd =
+      scrollLeft >= track.scrollWidth - track.clientWidth - 1 ||
+      lastRight <= scrollLeft + track.clientWidth + 1;
+    wrap.classList.toggle("is-start", scrollLeft <= 1);
+    wrap.classList.toggle("is-end", atEnd);
   };
 
   items.forEach((x, i) => {
@@ -752,43 +768,63 @@ function buildMediaBlock(items) {
   observer.observe(track);
   carouselObservers.set(wrap, observer);
 
-  // The slide the track is on: the one whose centre lies nearest the middle
-  // of the visible stretch
-  const current = () => {
-    const middle = track.scrollLeft + track.clientWidth / 2;
-    let best = 0;
-    let bestDistance = Infinity;
-    for (let i = 0; i < track.children.length; i++) {
-      const slide = track.children[i];
-      const distance = Math.abs(
-        slide.offsetLeft + slide.offsetWidth / 2 - middle
-      );
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = i;
-      }
+  // Where the track rests on a slide — the stylesheet's snap positions,
+  // spelled out: the first slide sits at the text's left edge (the track's
+  // own start padding, so scroll 0), the last at the text's right edge (its
+  // end padding), the ones between centred in the whole card. Every slide
+  // is as tall as the next but hardly ever as wide (each is its picture's
+  // shape), so this — not a fixed step — is what the arrows move by.
+  const restLeft = (slide) => {
+    if (slide === track.firstElementChild) {
+      return 0;
     }
-    return best;
+    if (slide === track.lastElementChild) {
+      return track.scrollWidth - track.clientWidth;
+    }
+    return (
+      layoutLeft(slide) -
+      (track.clientWidth - slide.getBoundingClientRect().width) / 2
+    );
   };
 
-  // scroll-snap-align: center, spelled out: where a slide has to sit for the
-  // track to rest on it. Every slide is as tall as the next but hardly ever
-  // as wide (each is its image's shape), so this — not a fixed step — is
-  // what the arrows move by.
-  const centre = (slide) =>
-    track.scrollTo({
-      left:
-        slide.offsetLeft -
-        track.offsetLeft -
-        (track.clientWidth - slide.offsetWidth) / 2,
-      behavior: scrollBehavior(),
+  // The places the track can actually rest at, in order: each slide's rest
+  // position clamped to the scroll range, repeats dropped. A slide whose own
+  // position lies beyond the range (narrow slides in a wide card) is reached
+  // together with a neighbour — which is how the browser's snapping treats
+  // it too. `ofSlide` maps every slide to its place.
+  const restingPlaces = () => {
+    const max = Math.max(0, track.scrollWidth - track.clientWidth);
+    const places = [];
+    const ofSlide = new Map();
+    for (const slide of track.children) {
+      const left = Math.min(max, Math.max(0, restLeft(slide)));
+      let place = places.length - 1;
+      if (place < 0 || Math.abs(places[place].left - left) > 1) {
+        places.push({ left });
+        place = places.length - 1;
+      }
+      ofSlide.set(slide, place);
+    }
+    return { places, ofSlide };
+  };
+
+  // one resting place along, from the one the track is on (or nearest to)
+  const step = (d) => {
+    const { places } = restingPlaces();
+    let index = 0;
+    let distance = Infinity;
+    places.forEach((place, i) => {
+      const gap = Math.abs(place.left - track.scrollLeft);
+      if (gap < distance) {
+        distance = gap;
+        index = i;
+      }
     });
-  const step = (d) =>
-    centre(
-      track.children[
-        Math.min(track.children.length - 1, Math.max(0, current() + d))
-      ]
-    );
+    const target = places[Math.min(places.length - 1, Math.max(0, index + d))];
+    if (target) {
+      track.scrollTo({ left: target.left, behavior: scrollBehavior() });
+    }
+  };
 
   const nav = (modifier, icon, labelKey, fn) => {
     const button = el(
@@ -808,12 +844,18 @@ function buildMediaBlock(items) {
   track.addEventListener("scroll", updateArrows, { passive: true });
   requestAnimationFrame(updateArrows);
 
-  // a click on a peeking neighbour brings it into place; the image's own
-  // listener has already opened the lightbox for it either way
+  // a click on a slide the track is not resting on brings its resting place
+  // into view; the image's own listener has already opened the lightbox for
+  // it either way
   track.addEventListener("click", (event) => {
     const slide = event.target.closest(".shoutbox__media-slide");
-    if (slide && track.children[current()] !== slide) {
-      centre(slide);
+    if (!slide) {
+      return;
+    }
+    const { places, ofSlide } = restingPlaces();
+    const target = places[ofSlide.get(slide)];
+    if (target && Math.abs(target.left - track.scrollLeft) > 1) {
+      track.scrollTo({ left: target.left, behavior: scrollBehavior() });
     }
   });
 
@@ -1332,8 +1374,9 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
     foot.appendChild(permalink);
   }
 
-  // X-style media breakout: images render full card width, flush under the
-  // avatar axis — hoisted out of the content column
+  // X-style media breakout: the block leaves the content column for the card
+  // level, so the track spans the whole card — a picture at rest lines up
+  // with the text, a slide travelling out runs on to the card's edge
   const media = li.querySelector(":scope .shoutbox__media");
   if (media) {
     // append (not insertBefore foot — foot is not a child yet, that throws);
@@ -3552,14 +3595,16 @@ export function mountShoutboxDetail(rootEl, { id }) {
     renderRichText(content, m.message || "", m.media);
     cardCol.appendChild(content);
     grid.appendChild(cardCol);
+    parent.appendChild(grid);
 
-    // media breakout: full parent-card width, under the avatar axis
+    // The media block comes after the text, as in a feed card: it leaves the
+    // content column for the column level (the stylesheet gives it its own
+    // insets), so it is appended AFTER the grid — appended before, the
+    // pictures landed above the name row.
     const dm = content.querySelector(".shoutbox__media");
     if (dm) {
       parent.appendChild(dm);
     }
-
-    parent.appendChild(grid);
 
     // X-style stats strip: comment (opens the reply modal), like, views,
     // then the publish time — matching the feed card's stat order. The two

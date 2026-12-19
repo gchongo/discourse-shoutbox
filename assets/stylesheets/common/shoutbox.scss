@@ -1584,39 +1584,82 @@ a.shoutbox__login {
 // All images of one message join a single block, and every image in it sits
 // in a slot of ONE height, whatever its own shape: it is scaled to that
 // height at its own aspect ratio and never cropped. One too wide for the
-// block is scaled down to the block's width instead and centred in the
-// height. So a card with images keeps its height on every slide, and from
-// post to post. 1 image is a single slot; 2+ form a scroll-snap carousel
-// (X's media carousel) — each slide hugs its image, the current one centred,
-// its neighbours peeking in at the sides.
+// stretch the pictures rest between is scaled down to that width instead
+// and centred in the height. So a card with images keeps its height on every
+// slide, and from post to post. 1 image is a single slot; 2+ form a
+// scroll-snap carousel (X's media carousel).
 .shoutbox__media {
-  // the slot height is read off the block's own width below (92cqw)
+  // Where the pictures rest, in from the block's two edges — X's carousel.
+  // A picture at rest lines up with the text: the start is the text's left
+  // edge (the avatar column, set by the card-level rules below; nothing
+  // where the block already sits in the text column, as in the reply
+  // dialog), the end the text's right edge, the card's side padding.
+  --shoutbox-media-inset-start: 0px;
+  --shoutbox-media-inset-end: 0px;
+
+  // The slot height: 19em, and never more than a square picture needs in
+  // the stretch the pictures rest between — 92% of it, the widest a slide
+  // may be — so on a narrow phone a square fills its slide exactly instead
+  // of losing height. That stretch is the block minus the insets; its width
+  // is read in container units by the pictures, which are descendants (a
+  // block cannot read its own width). Browsers without container units
+  // keep the plain 19em.
+  --shoutbox-media-h: 19em;
   container-type: inline-size;
   margin: var(--space-2) 0;
+
+  @supports (height: 1cqw) {
+    --shoutbox-media-room: calc(
+      var(--shoutbox-media-inset-start) + var(--shoutbox-media-inset-end)
+    );
+    --shoutbox-media-stretch: calc(100cqw - var(--shoutbox-media-room));
+    --shoutbox-media-h: min(19em, calc(0.92 * var(--shoutbox-media-stretch)));
+  }
+}
+
+// The rows whose media block sits outside the content column (below) — and
+// how far in their text starts: the avatar column plus the gap, the same two
+// measures as the grid of .shoutbox__card-main, which a hoisted block is no
+// longer inside of. em resolves where the value is used — at the block,
+// which has the row's font.
+.shoutbox__item,
+.shoutbox-detail__parent {
+  --shoutbox-gutter: calc(2.5em + var(--space-3));
 }
 
 // card-level breakout: the JS hoists the block out of the content column and
-// the negative margins cancel the card's side padding, so the block is flush
-// with the card edge like X. (0,2,0): the legacy theme component still
-// repeats an unscoped margin for this class AFTER this sheet.
-.shoutbox__item > .shoutbox__media,
-.shoutbox-detail__parent > .shoutbox__media {
+// the negative margins cancel the card's side padding, so the track's visible
+// stretch is the whole card — a slide travelling out is cut at the card's
+// edge, not at the text's (X's carousel). What is at rest still sits between
+// the insets: the first picture lines up with the text's left edge, the last
+// with its right. (0,2,0): the legacy theme component still repeats an
+// unscoped margin for this class AFTER this sheet.
+.shoutbox__item > .shoutbox__media {
+  --shoutbox-media-inset-start: calc(var(--space-5) + var(--shoutbox-gutter));
+  --shoutbox-media-inset-end: var(--space-5);
   margin: var(--space-2) calc(-1 * var(--space-5));
 }
 
-// The slot: one fixed height, shared by a lone picture and by every slide.
-// It is 19em, and never more than a square picture needs here — 92% of the
-// block, the widest a slide may be — so on a narrow phone a square fills its
-// slide exactly instead of losing height. Browsers without container units
-// keep the plain 19em. The picture is centred in it. A lone picture gets a
-// slot of its own too (the JS wraps it in the same element): a block cannot
-// read its own width in container units, so the height is declared one level
-// down, where it means the same thing for every picture.
+// The detail page's message is not a card: no side padding to cancel. Its
+// block spans the column as it is — the column's edges are what cut a slide
+// travelling out — and the insets alone put its pictures where the feed's
+// rest: the first at the text's left edge, the last at the column's right
+// edge, which is the text's. One rule for every screen width.
+.shoutbox-detail__parent > .shoutbox__media {
+  --shoutbox-media-inset-start: var(--shoutbox-gutter);
+  --shoutbox-media-inset-end: 0px;
+  margin: var(--space-2) 0;
+}
+
+// The slot: one fixed height, shared by a lone picture and by every slide,
+// with the picture centred in it. A lone picture gets a slot of its own too
+// (the JS wraps it in the same element) — for the same reason as above: the
+// height is declared one level down from the block, where it means the same
+// thing for every picture.
 @mixin shoutbox-media-slot {
   display: flex;
   align-items: center;
-  height: 19em;
-  height: min(19em, 92cqw);
+  height: var(--shoutbox-media-h);
 }
 
 // The picture in a slot: scaled to the slot's height at its own aspect
@@ -1627,7 +1670,7 @@ a.shoutbox__login {
 // the cap. So the element is always the picture's own rectangle — no
 // letterbox box around it, and the radius lands on the picture's corners.
 @mixin shoutbox-media-picture {
-  width: calc(min(19em, 92cqw) * var(--shoutbox-ar, 1));
+  width: calc(var(--shoutbox-media-h) * var(--shoutbox-ar, 1));
   max-width: 100%;
   height: auto;
 }
@@ -1635,6 +1678,13 @@ a.shoutbox__login {
 .shoutbox__media-slide {
   @include shoutbox-media-slot;
   flex: 0 0 auto;
+}
+
+// A lone picture rests an inset in too: its slot carries the room (the
+// picture's own limit is the slot's width).
+.shoutbox__media--single > .shoutbox__media-slide {
+  padding-inline: var(--shoutbox-media-inset-start)
+    var(--shoutbox-media-inset-end);
 }
 
 // the theme's content-image recipe (radius sm, no border — like .cooked img);
@@ -1676,13 +1726,34 @@ a.shoutbox__login {
   overflow-x: auto;
   scroll-snap-type: x mandatory;
 
+  // The room the first and the last slide rest in, the insets — so a slide
+  // travelling out runs on through it to the card's edge before it is cut
+  // (X's carousel). The snap positions live there too, as scroll-margin on
+  // those two slides alone, not as scroll-padding: scroll-padding would
+  // move the centre the slides between them are centred on, and those
+  // centre in the whole card. So the first lines up with the text's left
+  // edge, the last with its right edge.
+  padding-inline: var(--shoutbox-media-inset-start)
+    var(--shoutbox-media-inset-end);
+
   @include shoutbox-no-bar;
 
   .shoutbox__media-slide {
-    // never more than 92% of the track, so a neighbour always peeks in
+    // never more than 92% of the stretch between the insets, so a neighbour
+    // always peeks in
     max-width: 92%;
     scroll-snap-align: center;
     scroll-snap-stop: always;
+
+    &:first-child {
+      scroll-snap-align: start;
+      scroll-margin-left: var(--shoutbox-media-inset-start);
+    }
+
+    &:last-child {
+      scroll-snap-align: end;
+      scroll-margin-right: var(--shoutbox-media-inset-end);
+    }
   }
 
   .shoutbox__image {
@@ -2420,11 +2491,23 @@ a.shoutbox__login {
     padding: 0.4em 0.8em;
   }
 
-  // media stays INSIDE the card on phones — the edge-to-edge breakout was
-  // rejected by the user (images read as exceeding the card bounds)
-  .shoutbox__item > .shoutbox__media,
-  .shoutbox-detail__parent > .shoutbox__media {
+  // A lone picture stays inside the card on phones — the edge-to-edge
+  // breakout was rejected by the user (a picture flush with the card's edge
+  // read as exceeding the card). A carousel is broken out again, by the
+  // phone card's smaller padding (the theme's own step): at rest its first
+  // picture still lines up with the text, and only a slide travelling out
+  // reaches the card's edge. (The detail page's message has no card padding
+  // and keeps the one rule it has above.)
+  .shoutbox__item > .shoutbox__media {
+    --shoutbox-media-inset-start: var(--shoutbox-gutter);
+    --shoutbox-media-inset-end: 0px;
     margin: var(--space-2) 0;
+  }
+
+  .shoutbox__item > .shoutbox__media--carousel {
+    --shoutbox-media-inset-start: calc(var(--space-4) + var(--shoutbox-gutter));
+    --shoutbox-media-inset-end: var(--space-4);
+    margin-inline: calc(-1 * var(--space-4));
   }
 
   // stats strips spread evenly across the card on phones (feed cards, detail
