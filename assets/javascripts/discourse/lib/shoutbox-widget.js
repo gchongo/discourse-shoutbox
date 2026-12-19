@@ -1897,6 +1897,11 @@ function openLayer(layer, { label, initialFocus, onClose, onKey }) {
     layer.removeEventListener("animationend", onDimmerEnd);
     document.removeEventListener("keydown", onKeydown, true);
     openLayers.delete(api);
+    // the page may scroll again once no layer is left over it
+    document.documentElement.classList.toggle(
+      "shoutbox-layer-open",
+      openLayers.size > 0
+    );
     // back to whatever opened the layer, if it is still on screen
     if (trigger && trigger !== document.body && trigger.isConnected) {
       trigger.focus?.();
@@ -1982,6 +1987,10 @@ function openLayer(layer, { label, initialFocus, onClose, onKey }) {
     },
   };
   openLayers.add(api);
+  // the page behind does not scroll while a layer is open (core's modals lock
+  // it the same way); on a phone that also keeps the keyboard from scrolling
+  // the page out from under a sheet — see the stylesheet
+  document.documentElement.classList.add("shoutbox-layer-open");
 
   (initialFocus || layer).focus({ preventScroll: true });
   return api;

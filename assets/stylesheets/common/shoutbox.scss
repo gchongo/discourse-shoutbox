@@ -1118,10 +1118,22 @@ a.shoutbox__login {
 // raised card with the dialog radius and shadow, scaling in and out with
 // core's own keyframes and timing. Under 40rem it is what core's and the
 // theme's modals are there — a bottom sheet: flush with the bottom edge, full
-// width, 85dvh at most, sliding up and down (section 14).
+// width, 85% of the visible height at most, sliding up and down (section 14).
 //
 // The backdrop is a ::before so the dialog, its child, is not dimmed with it;
 // a click on it targets the overlay itself, which is what closes the dialog.
+//
+// While a layer is open the page behind it does not scroll — core's own
+// modals lock it the same way (the gutter keeps a classic scrollbar's room,
+// so nothing shifts sideways). On a phone this also keeps the browser from
+// scrolling the page when the keyboard comes up (it tries to bring the input
+// into view), so the visible stretch stays where the keyboard rule in
+// section 14 puts the sheet. openLayer toggles the class.
+html.shoutbox-layer-open {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+
 .shoutbox__reply-overlay {
   position: fixed;
   inset: 0;
@@ -1173,10 +1185,13 @@ a.shoutbox__login {
 // rule (max-height / overflow-y: auto) AFTER this sheet, so the frame has to
 // out-rank it at every width. max-height is content-box on this box: the
 // dialog's own padding and border come off it, so the whole card stays within
-// 85dvh on short screens.
+// 85% of the visible height on short screens — core's --composer-vh, the
+// visible height's 1%, which it maintains on phones and iPadOS (it shrinks
+// with the keyboard; section 14 has the phone sheet's keyboard rule), and
+// 1dvh where core does not set it.
 .shoutbox__reply-overlay .shoutbox__reply {
   height: auto;
-  max-height: calc(85dvh - 2.35em - 2px);
+  max-height: calc(var(--composer-vh, 1dvh) * 85 - 2.35em - 2px);
   overflow: hidden;
 }
 
@@ -2539,8 +2554,9 @@ a.shoutbox__login {
   }
 
   // the reply dialog is a bottom sheet here, as core's and the theme's
-  // modals are: against the bottom edge, full width, at most 85dvh, sliding
-  // up on entry and down on exit (core's own phone keyframes and timing).
+  // modals are: against the bottom edge, full width, 85% of the visible
+  // height at most, sliding up on entry and down on exit (core's own phone
+  // keyframes and timing).
   // The safe area joins the bottom padding, as on core's containers. The
   // overlay rule is (0,1,1) — the layer is a child of <body> — to out-rank
   // the legacy theme component's centring rule, which loads after this sheet
@@ -2553,11 +2569,36 @@ a.shoutbox__login {
     max-width: 100%;
 
     // the whole sheet, padding and border included — core's container is
-    // border-box too, so both are 85dvh tall at most
+    // border-box too, so both are 85% of the visible height at most:
+    // --composer-vh is that height's 1%, which core maintains on phones
+    // (1dvh where it does not — a narrow desktop window)
     box-sizing: border-box;
-    max-height: 85dvh;
+    max-height: calc(var(--composer-vh, 1dvh) * 85);
     padding-bottom: calc(1.2em + env(safe-area-inset-bottom, 0px));
     animation: modal-enter-mobile 250ms ease;
+  }
+
+  // The keyboard is open and the browser lifted nothing for it — it only
+  // shrank the visible stretch, so a box pinned to the page's bottom edge
+  // lies behind the keyboard. Core marks that `keyboard-visible` (the page
+  // is more than 150px taller than what is visible) and measures the visible
+  // height in --composer-vh; its own modals do what follows. The overlay is
+  // cut down to the visible stretch, so the sheet lying on its bottom edge
+  // lies on the keyboard's, and the thread inside simply gets shorter. The
+  // gesture bar's room leaves the bottom padding: the keyboard covers it
+  // now. A browser that shrinks the page itself (the viewport meta asks it
+  // to) never gets the class — its sheet already sits on the keyboard.
+  // (0,3,2): the legacy theme component's dialog rules load after this
+  // sheet.
+  html.keyboard-visible.mobile-view body > .shoutbox__reply-overlay {
+    top: 0;
+    bottom: auto;
+    height: calc(var(--composer-vh, 1dvh) * 100);
+
+    .shoutbox__reply {
+      max-height: 100%;
+      padding-bottom: 1.2em;
+    }
   }
 
   .shoutbox__reply-overlay.is-exiting .shoutbox__reply {
