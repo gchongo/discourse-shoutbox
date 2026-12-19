@@ -222,6 +222,7 @@
 :where(
     .shoutbox__reply-icons,
     .shoutbox__menu,
+    .shoutbox__media-track,
     .shoutbox__reply-emoji,
     .shoutbox__tag-pop,
     .shoutbox__mention-pop
@@ -1580,9 +1581,17 @@ a.shoutbox__login {
   }
 }
 
-// All images of one message join a single block: 1 = full-width, 2 = two
-// columns, 3+ = a scroll-snap carousel with peeking neighbours and arrows.
+// All images of one message join a single block, and every image in it sits
+// in a slot of ONE height, whatever its own shape: it is scaled to that
+// height at its own aspect ratio and never cropped. One too wide for the
+// block is scaled down to the block's width instead and centred in the
+// height. So a card with images keeps its height on every slide, and from
+// post to post. 1 image is a single slot; 2+ form a scroll-snap carousel
+// (X's media carousel) — each slide hugs its image, the current one centred,
+// its neighbours peeking in at the sides.
 .shoutbox__media {
+  // the slot height is read off the block's own width below (92cqw)
+  container-type: inline-size;
   margin: var(--space-2) 0;
 }
 
@@ -1595,10 +1604,44 @@ a.shoutbox__login {
   margin: var(--space-2) calc(-1 * var(--space-5));
 }
 
+// The slot: one fixed height, shared by a lone picture and by every slide.
+// It is 19em, and never more than a square picture needs here — 92% of the
+// block, the widest a slide may be — so on a narrow phone a square fills its
+// slide exactly instead of losing height. Browsers without container units
+// keep the plain 19em. The picture is centred in it. A lone picture gets a
+// slot of its own too (the JS wraps it in the same element): a block cannot
+// read its own width in container units, so the height is declared one level
+// down, where it means the same thing for every picture.
+@mixin shoutbox-media-slot {
+  display: flex;
+  align-items: center;
+  height: 19em;
+  height: min(19em, 92cqw);
+}
+
+// The picture in a slot: scaled to the slot's height at its own aspect
+// ratio — never cropped. Its width is that height times its shape
+// (--shoutbox-ar, which the JS takes from the stored pixel size and, once
+// the file has decoded, from the file itself); a picture too wide for its
+// slot is capped by the slot's width instead, and its height follows from
+// the cap. So the element is always the picture's own rectangle — no
+// letterbox box around it, and the radius lands on the picture's corners.
+@mixin shoutbox-media-picture {
+  width: calc(min(19em, 92cqw) * var(--shoutbox-ar, 1));
+  max-width: 100%;
+  height: auto;
+}
+
+.shoutbox__media-slide {
+  @include shoutbox-media-slot;
+  flex: 0 0 auto;
+}
+
 // the theme's content-image recipe (radius sm, no border — like .cooked img);
 // the box is reserved by the serializer's pixel size and reads as a tinted
 // placeholder until the file decodes
 .shoutbox__image {
+  @include shoutbox-media-picture;
   display: block;
   border-radius: var(--shoutbox-radius-sm);
   object-fit: contain;
@@ -1609,21 +1652,12 @@ a.shoutbox__login {
   }
 }
 
-.shoutbox__media--single .shoutbox__image {
-  width: 100%;
-  height: auto;
-  max-height: 20em;
-}
-
-.shoutbox__media--grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: var(--space-2);
-
-  .shoutbox__image {
-    width: 100%;
-    height: 13em;
-  }
+// A single picture is sized like any other. (0,3,0), and spelled out again:
+// the legacy theme layers (the bridge style, theme component 25) still carry
+// a full-width, natural-height rule for single images at (0,2,0), and one of
+// them loads after this sheet.
+.shoutbox__media--single .shoutbox__image.shoutbox__image {
+  @include shoutbox-media-picture;
 }
 
 .shoutbox__media--carousel {
@@ -1645,18 +1679,13 @@ a.shoutbox__login {
   @include shoutbox-no-bar;
 
   .shoutbox__media-slide {
-    // the slide hugs its image: fixed height, width per aspect ratio —
-    // scaling, never cropping (ultra-wide images cap and letterbox)
-    flex: 0 0 auto;
+    // never more than 92% of the track, so a neighbour always peeks in
     max-width: 92%;
     scroll-snap-align: center;
     scroll-snap-stop: always;
   }
 
   .shoutbox__image {
-    width: auto;
-    max-width: 100%;
-    height: 19em;
     cursor: grab;
   }
 }
@@ -2405,31 +2434,11 @@ a.shoutbox__login {
     justify-content: space-between;
   }
 
-  // media option 1: full-width slides at natural aspect — no slivers, no
-  // letterbox bands; the container height follows the current image (JS)
-  .shoutbox__media-track {
-    align-items: flex-start;
-    gap: 0;
-    overflow-y: hidden;
-    transition: height 0.25s ease;
-  }
-
-  .shoutbox__media-track .shoutbox__media-slide {
-    flex: 0 0 100%;
-    max-width: 100%;
-  }
-
-  .shoutbox__media--carousel .shoutbox__image {
-    width: 100%;
-    max-width: 100%;
-    height: auto;
-  }
-
-  // the arrows stay. They used to be hidden for a swipe-only carousel, but
-  // full-width slides leave nothing peeking: a multi-image post read as a
-  // single one. Lightbox-sized for a thumb, as the lightbox's own are, and an
-  // invisible shim widens the hit area to 3rem without covering more of the
-  // photo (the theme's tap-target trick, 2rem above its floor)
+  // the media block is the same carousel on phones as on wider screens —
+  // one slot height, each slide its image's shape — only the arrows are
+  // sized for a thumb: lightbox-sized, with an invisible shim that widens
+  // the hit area to 3rem without covering more of the photo (the theme's
+  // tap-target trick, 2rem above its floor)
   .shoutbox__media-nav {
     width: 2.5rem;
     height: 2.5rem;

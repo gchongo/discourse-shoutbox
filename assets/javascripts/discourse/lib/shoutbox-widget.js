@@ -607,11 +607,9 @@ function renderAttachments(widget, onChange) {
   onChange?.();
 }
 
-// Every carousel re-measures when the window resizes or the layout crosses
-// into / out of the theme's phone step. One shared listener each serves them
-// all, and drops the carousels that have left the document — one listener per
-// carousel used to stay behind for good.
-const PHONE_SLIDES = window.matchMedia("(width < 40rem)");
+// Every carousel re-measures when the window resizes. One shared listener
+// serves them all, and drops the carousels that have left the document — one
+// listener per carousel used to stay behind for good.
 const carousels = new Map(); // media block → its refresh function
 const carouselObservers = new WeakMap(); // media block → its track's observer
 let carouselListenersBound = false;
@@ -640,14 +638,15 @@ function trackCarousel(wrap, refresh) {
     carousels.forEach((fn) => fn());
   };
   window.addEventListener("resize", run, { passive: true });
-  PHONE_SLIDES.addEventListener("change", run);
 }
 
 // Build the message's media container: all images of one message join a
-// single block (X-style) — 1 image full-width, 2 side-by-side, 3+ a
-// scroll-snap carousel with peeking neighbours and arrow buttons. Every
-// image opens the lightbox (click, or Enter / Space from the keyboard);
-// carousel neighbours scroll into place first.
+// single block (X-style). Every image sits in a slot of one height — the
+// stylesheet's — scaled to it at its own aspect ratio, never cropped. 1 image
+// is a lone slot; 2+ form a scroll-snap carousel (X's media carousel): the
+// current slot centred, its neighbours peeking in at the sides, with arrow
+// buttons. Every image opens the lightbox (click, or Enter / Space from the
+// keyboard).
 function buildMediaBlock(items) {
   const wrap = el("div", "shoutbox__media");
   const open = (idx) =>
@@ -668,7 +667,21 @@ function buildMediaBlock(items) {
       im.setAttribute("width", x.width);
       im.setAttribute("height", x.height);
     }
-    im.addEventListener("load", () => im.classList.add("is-loaded"));
+    // The picture's shape for the stylesheet: its width in the slot is the
+    // slot's height times this (see .shoutbox__image). The stored pixel size
+    // is known up front; the decoded file is the truth once it arrives.
+    const applyShape = () => {
+      const w = im.naturalWidth || x.width;
+      const h = im.naturalHeight || x.height;
+      if (w > 0 && h > 0) {
+        im.style.setProperty("--shoutbox-ar", String(w / h));
+      }
+    };
+    applyShape();
+    im.addEventListener("load", () => {
+      im.classList.add("is-loaded");
+      applyShape();
+    });
     // keyboard-reachable: the image is the lightbox's button
     im.setAttribute("role", "button");
     im.tabIndex = 0;
@@ -686,101 +699,96 @@ function buildMediaBlock(items) {
   };
   // note: the carousel deletes .loading on its own slides (eager)
 
+  // every picture sits in a slot (the stylesheet's fixed height)
+  const slot = (im) => {
+    const slide = el("div", "shoutbox__media-slide");
+    slide.appendChild(im);
+    return slide;
+  };
+
   if (items.length === 1) {
     wrap.classList.add("shoutbox__media--single");
-    wrap.appendChild(img(items[0], 0));
+    wrap.appendChild(slot(img(items[0], 0)));
     return wrap;
   }
 
-  if (items.length === 2) {
-    wrap.classList.add("shoutbox__media--grid");
-    items.forEach((x, i) => wrap.appendChild(img(x, i)));
-    return wrap;
-  }
-
-  // carousel (3+)
+  // carousel (2+)
   wrap.classList.add("shoutbox__media--carousel");
   const track = el("div", "shoutbox__media-track");
-  const stepWidth = () =>
-    track.children.length > 1
-      ? track.children[1].offsetLeft - track.children[0].offsetLeft
-      : track.clientWidth;
 
   // X behavior: the prev arrow hides on the first slide, the next arrow on
   // the last — no dead ends. Re-run whenever the widths can change: image
-  // loads (lazy ones start at width 0) and window resizes.
+  // loads (ones without a stored size start at width 0) and resizes.
   const updateArrows = () => {
     const max = track.scrollWidth - track.clientWidth - 1;
     wrap.classList.toggle("is-start", track.scrollLeft <= 1);
     wrap.classList.toggle("is-end", track.scrollLeft >= max);
   };
 
-  // phones (the stylesheet's < 40rem step, where the slides go full-width):
-  // the track height follows the current image so there are no letterbox
-  // bands
-  let heightTimer = null;
-  const syncHeight = () => {
-    clearTimeout(heightTimer);
-    if (!PHONE_SLIDES.matches) {
-      track.style.height = "";
-      return;
-    }
-    // slides may not be laid out yet (hidden card, images unloaded) —
-    // stepWidth() is then 0 and the index math would produce NaN
-    const w = stepWidth();
-    if (!w || !Number.isFinite(w)) {
-      return;
-    }
-    const idx = Math.min(
-      items.length - 1,
-      Math.max(0, Math.round(track.scrollLeft / w))
-    );
-    const slide = track.children[idx];
-    if (!slide) {
-      return;
-    }
-    track.style.height = `${slide.offsetHeight}px`;
-  };
-  const refresh = () => {
-    updateArrows();
-    syncHeight();
-  };
-
   items.forEach((x, i) => {
-    const slide = el("div", "shoutbox__media-slide");
     const im = img(x, i);
     delete im.loading; // eager: lazy slides starve the arrow-state widths
-    im.addEventListener("load", refresh);
-    slide.appendChild(im);
-    track.appendChild(slide);
+    im.addEventListener("load", updateArrows);
+    track.appendChild(slot(im));
   });
   wrap.appendChild(track);
-  trackCarousel(wrap, refresh);
+  trackCarousel(wrap, updateArrows);
 
   // Whether the arrows show is read off the track's widths — and those are 0
   // for as long as the block has no layout: built inside a collapsed panel,
   // shown again after its images have loaded. No scroll, resize or load
   // event marks the moment it gets a layout, so the track's own size is
   // watched and any width change re-runs the check (a hidden → shown one, a
-  // sidebar opening). Height changes are syncHeight's own doing and are
-  // skipped, so the observer never reacts to itself — and that is also why
-  // syncHeight runs on the next frame rather than in here: a size changed
-  // inside the callback would re-trigger it in the same frame, which the
-  // browser reports as a loop.
+  // sidebar opening). The check changes no size, so the observer cannot
+  // react to itself.
   let seenWidth = 0;
   const observer = new ResizeObserver(() => {
     const width = track.clientWidth;
     if (width !== seenWidth) {
       seenWidth = width;
       updateArrows();
-      requestAnimationFrame(syncHeight);
     }
   });
   observer.observe(track);
   carouselObservers.set(wrap, observer);
 
+  // The slide the track is on: the one whose centre lies nearest the middle
+  // of the visible stretch
+  const current = () => {
+    const middle = track.scrollLeft + track.clientWidth / 2;
+    let best = 0;
+    let bestDistance = Infinity;
+    for (let i = 0; i < track.children.length; i++) {
+      const slide = track.children[i];
+      const distance = Math.abs(
+        slide.offsetLeft + slide.offsetWidth / 2 - middle
+      );
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  // scroll-snap-align: center, spelled out: where a slide has to sit for the
+  // track to rest on it. Every slide is as tall as the next but hardly ever
+  // as wide (each is its image's shape), so this — not a fixed step — is
+  // what the arrows move by.
+  const centre = (slide) =>
+    track.scrollTo({
+      left:
+        slide.offsetLeft -
+        track.offsetLeft -
+        (track.clientWidth - slide.offsetWidth) / 2,
+      behavior: scrollBehavior(),
+    });
   const step = (d) =>
-    track.scrollBy({ left: d * stepWidth(), behavior: scrollBehavior() });
+    centre(
+      track.children[
+        Math.min(track.children.length - 1, Math.max(0, current() + d))
+      ]
+    );
 
   const nav = (modifier, icon, labelKey, fn) => {
     const button = el(
@@ -797,33 +805,15 @@ function buildMediaBlock(items) {
   nav("prev", "chevron-left", "shoutbox.lightbox_prev", () => step(-1));
   nav("next", "chevron-right", "shoutbox.lightbox_next", () => step(1));
 
-  track.addEventListener(
-    "scroll",
-    () => {
-      updateArrows();
-      // after the snap settles
-      clearTimeout(heightTimer);
-      heightTimer = setTimeout(refresh, 120);
-    },
-    { passive: true }
-  );
-  requestAnimationFrame(refresh);
+  track.addEventListener("scroll", updateArrows, { passive: true });
+  requestAnimationFrame(updateArrows);
 
-  // clicking a peeking neighbour scrolls it into place; the centered image
-  // opens the lightbox
+  // a click on a peeking neighbour brings it into place; the image's own
+  // listener has already opened the lightbox for it either way
   track.addEventListener("click", (event) => {
     const slide = event.target.closest(".shoutbox__media-slide");
-    if (!slide) {
-      return;
-    }
-    const r = slide.getBoundingClientRect();
-    const vr = track.getBoundingClientRect();
-    const centered = r.left >= vr.left + 8 && r.right <= vr.right - 8;
-    if (!centered) {
-      track.scrollTo({
-        left: slide.offsetLeft - track.offsetLeft - 2,
-        behavior: scrollBehavior(),
-      });
+    if (slide && track.children[current()] !== slide) {
+      centre(slide);
     }
   });
 
