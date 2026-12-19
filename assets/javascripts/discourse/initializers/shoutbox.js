@@ -6,10 +6,11 @@
 import { apiInitializer } from "discourse/lib/api";
 import { i18n } from "discourse-i18n";
 import {
+  closeLayers,
   mountShoutbox,
   preloadShoutbox,
   unmountShoutbox,
-} from "../lib/shoutbox-widget";
+} from "../lib/shoutbox-widget.js";
 
 const HOME_PATHS = new Set(["/", "/latest", "/categories"]);
 const mounted = new Map(); // mount element → widget handle (Map: iterated for cleanup)
@@ -24,7 +25,7 @@ const findHomeAnchor = () =>
       "#main-outlet .list-container",
       "#main-outlet .categories-and-latest",
       "#main-outlet .more-topics__container",
-    ].join(", "),
+    ].join(", ")
   );
 
 const ensureHomePanel = (siteSettings) => {
@@ -73,7 +74,7 @@ const scanMounts = (siteSettings) => {
   ensureHomePanel(siteSettings);
 };
 
-export default apiInitializer("1.8.0", (api) => {
+export default apiInitializer((api) => {
   const siteSettings = api.container.lookup("service:site-settings");
 
   // user-menu render directors for the shoutbox notification types
@@ -84,9 +85,11 @@ export default apiInitializer("1.8.0", (api) => {
     api.registerNotificationTypeRenderer(typeName, (NotificationTypeBase) => {
       return class extends NotificationTypeBase {
         icon = icon;
+
         get linkHref() {
           return this.notification.data.url;
         }
+
         get description() {
           return this.notification.data.topic_title;
         }
@@ -122,7 +125,11 @@ export default apiInitializer("1.8.0", (api) => {
     });
   };
 
-  api.onPageChange(scheduleScan);
+  // a reply dialog or a lightbox never outlives the page it was opened on
+  api.onPageChange(() => {
+    scheduleScan();
+    closeLayers();
+  });
 
   // Ember re-renders can remove/re-add list containers at any time — watch
   // for it so the homepage panel and custom mounts stay attached.

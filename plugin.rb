@@ -14,6 +14,8 @@ register_asset "stylesheets/common/shoutbox.scss"
 
 %w[
   paper-plane
+  chevron-left
+  chevron-right
   face-smile
   plus
   xmark

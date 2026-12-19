@@ -3,6 +3,6 @@
 // detail page at /shoutbox/m/:id; the server route renders the Ember app
 // shell for HTML requests (see ShoutboxMessagesController#index/show).
 export default function () {
-  this.route("shoutbox", { path: "/shoutbox" });
+  this.route("shoutbox");
   this.route("shoutboxMessage", { path: "/shoutbox/m/:id" });
 }

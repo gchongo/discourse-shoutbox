@@ -7,10 +7,11 @@
 // MessageBus "/shoutbox" pushes live creates/deletes/likes/edits/pins to every
 // mounted widget, and a 60s catch-up poll guards against a dropped message.
 import { ajax } from "discourse/lib/ajax";
-import { iconHTML } from "discourse/lib/icon-library";
-import { i18n } from "discourse-i18n";
 import { relativeAge } from "discourse/lib/formatter";
+import { iconHTML } from "discourse/lib/icon-library";
 import DiscourseURL from "discourse/lib/url";
+import { prefersReducedMotion } from "discourse/lib/utilities";
+import { i18n } from "discourse-i18n";
 
 const container = () => window.Discourse?.__container__;
 
@@ -24,6 +25,35 @@ const JT_EXPAND_SVG =
 const REPLY_ICON_SVG =
   '<svg class="fa d-icon d-icon-reply svg-icon" fill="currentColor" role="img" aria-hidden="true"><use href="#reply"></use></svg>';
 
+// A link inside this app (profiles, tags, permalinks): the router picks its
+// clicks up like any other internal link.
+const makeLink = (href, cls) => {
+  const a = document.createElement("a");
+  a.href = href;
+  a.className = cls;
+  return a;
+};
+
+// Discourse's own surfaces for outcomes, instead of the browser's blocking
+// popups: the dialog service for errors and confirmations, toasts for "done"
+// notices.
+const dialog = () => container()?.lookup("service:dialog");
+const toasts = () => container()?.lookup("service:toasts");
+
+// The one error reporter for every request below: the server's message when
+// it sent one, the rate-limit notice on 429, otherwise the fallback text.
+function reportError(err, fallbackKey) {
+  const message =
+    err?.jqXHR?.responseJSON?.errors?.[0] ||
+    (err?.jqXHR?.status === 429
+      ? i18n("shoutbox.rate_limited")
+      : i18n(fallbackKey || "shoutbox.send_failed"));
+  dialog()?.alert(message);
+}
+
+// smooth scrolling only when the visitor has not asked for less motion
+const scrollBehavior = () => (prefersReducedMotion() ? "auto" : "smooth");
+
 // ── shared store ─────────────────────────────────────────────────────────────
 
 const widgets = new Set();
@@ -34,7 +64,6 @@ let loading = false;
 let lastSeenId = 0;
 let pollTimer = null;
 let permalinkHandled = false;
-const viewedInSession = new Set();
 let tagFilter = null;
 let busStarted = false;
 let editing = null; // { id } while a message is being edited
@@ -127,7 +156,7 @@ function writeFeedCache(payload) {
   try {
     localStorage.setItem(
       feedCacheKey(),
-      JSON.stringify({ t: Date.now(), payload }),
+      JSON.stringify({ t: Date.now(), payload })
     );
   } catch {
     // private mode / quota — the cache is an optimisation, never a requirement
@@ -167,7 +196,7 @@ function handlePermalink() {
     widgets.forEach((w) => {
       const row = w.els?.list?.querySelector?.(`[data-id="${h[1]}"]`);
       if (row) {
-        row.scrollIntoView({ block: "center" });
+        row.scrollIntoView({ block: "center", behavior: scrollBehavior() });
         row.classList.add("shoutbox__item--new");
       }
     });
@@ -212,7 +241,9 @@ function loadMessages(afterId = 0) {
           messages.set(m.id, m);
         }
       });
-      widgets.forEach((w) => w.refresh({ animateFromId: afterId > 0 ? afterId : null }));
+      widgets.forEach((w) =>
+        w.refresh({ animateFromId: afterId > 0 ? afterId : null })
+      );
       if (afterId === 0) {
         handlePermalink();
       }
@@ -257,7 +288,7 @@ function applyNewReply(m) {
       pm.reply_count = (pm.reply_count || 0) + 1;
       widgets.forEach((w) => {
         const btn = w.els?.list?.querySelector?.(
-          `[data-id="${m.reply_to_id}"] .shoutbox__comment-btn`,
+          `[data-id="${m.reply_to_id}"] .shoutbox__comment-btn`
         );
         // the first reply of a message gives its comment button a number
         let label = btn?.querySelector(".number");
@@ -303,7 +334,7 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
                 pm.reply_count = (pm.reply_count || 0) + 1;
                 widgets.forEach((w) => {
                   const btn = w.els.list?.querySelector?.(
-                    `[data-id="${m.reply_to_id}"] .shoutbox__comment-btn`,
+                    `[data-id="${m.reply_to_id}"] .shoutbox__comment-btn`
                   );
                   if (btn) {
                     let label = btn.querySelector(".number");
@@ -340,10 +371,13 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           }
           widgets.forEach((w) => {
             const btn = w.els.list?.querySelector?.(
-              `[data-id="${data.id}"] .shoutbox__like`,
+              `[data-id="${data.id}"] .shoutbox__like`
             );
             if (btn) {
-              renderLikeBtn(btn, m || { like_count: data.like_count, liked: data.liked });
+              renderLikeBtn(
+                btn,
+                m || { like_count: data.like_count, liked: data.liked }
+              );
             }
             // the detail parent card's read-only like count sits outside the
             // list — widgets that care re-render it themselves
@@ -371,7 +405,7 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           widgets.forEach((w) => {
             if (pm) {
               const btn = w.els.list?.querySelector?.(
-                `[data-id="${dead.reply_to_id}"] .shoutbox__comment-btn`,
+                `[data-id="${dead.reply_to_id}"] .shoutbox__comment-btn`
               );
               const label = btn?.querySelector(".number");
               if (label) {
@@ -406,41 +440,26 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
 // ── rich text rendering ──────────────────────────────────────────────────────
 
 function loadEmojis() {
-  emojiPromise ||=
-    ajax("/emojis.json")
-      .then((groups) => {
-        const map = new Map();
-        Object.values(groups || {}).forEach((group) =>
-          (group || []).forEach((e) => {
-            if (e?.name && e.url) {
-              map.set(e.name, e.url);
-            }
-          })
-        );
-        emojiMap = map;
-        return map;
-      })
-      .catch(() => {
-        emojiMap = emojiMap || new Map();
-        return emojiMap;
-      });
+  emojiPromise ||= ajax("/emojis.json")
+    .then((groups) => {
+      const map = new Map();
+      Object.values(groups || {}).forEach((group) =>
+        (group || []).forEach((e) => {
+          if (e?.name && e.url) {
+            map.set(e.name, e.url);
+          }
+        })
+      );
+      emojiMap = map;
+      return map;
+    })
+    .catch(() => {
+      emojiMap = emojiMap || new Map();
+      return emojiMap;
+    });
   return emojiPromise;
 }
 
-const topicTitles = new Map();
-function topicTitle(id) {
-  topicTitles.set(
-    id,
-    topicTitles.get(id) ||
-      ajax(`/t/${id}.json`)
-        .then((d) => String(d?.title || "").trim())
-        .catch(() => "")
-  );
-  return topicTitles.get(id);
-}
-
-const URL_SPLIT = /(https?:\/\/[^\s<>"']+)/g;
-const TRAILING_PUNCT = /[)\]}>,.!?;:'"，。！？；：、）》〉】\]]+$/;
 const EMOJI_SPLIT = /(:[a-zA-Z0-9_+-]+:)/g;
 // non-global twin of the splitter (a /g regex keeps state across .test calls)
 const EMOJI_SHORTCODE_RE = /:[a-zA-Z0-9_+-]+:/;
@@ -448,55 +467,6 @@ const MENTION_SPLIT = /(@[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)/g;
 const TAG_SPLIT = /(#[a-zA-Z0-9_-]+)/g;
 const QUOTE_SPLIT = /(\[quote(?:="([^"]*)")?\]([\s\S]*?)\[\/quote\])/g;
 const MD_SPLIT = /(\*\*[^*]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
-
-const makeLink = (href, cls) => {
-  const a = document.createElement("a");
-  a.href = href;
-  a.className = cls;
-  a.rel = "noopener noreferrer nofollow ugc";
-  return a;
-};
-
-function appendUrlNode(parent, raw) {
-  const punct = raw.match(TRAILING_PUNCT)?.[0] || "";
-  const url = punct ? raw.slice(0, -punct.length) : raw;
-
-  let parsed = null;
-  try {
-    parsed = new URL(url, window.location.origin);
-  } catch {
-    parent.appendChild(document.createTextNode(raw));
-    return;
-  }
-  if (!/^https?:$/.test(parsed.protocol)) {
-    parent.appendChild(document.createTextNode(raw));
-    return;
-  }
-
-  const topicMatch = parsed.pathname.match(/^\/t\/(?:[^/]+\/)?(\d+)(?:\/\d+)?\/?$/);
-  if (topicMatch && parsed.origin === window.location.origin) {
-    const id = Number(topicMatch[1]);
-    const a = makeLink(parsed.href, "shoutbox__link shoutbox__link--topic");
-    a.textContent = `🔗 #${id}`;
-    a.title = i18n("shoutbox.topic_link");
-    topicTitle(id).then((title) => {
-      if (a.isConnected && title) {
-        a.textContent = `🔗 ${title}`;
-        a.title = title;
-      }
-    });
-    parent.appendChild(a);
-  } else {
-    const a = makeLink(parsed.href, "shoutbox__link shoutbox__link--external");
-    a.target = "_blank";
-    a.textContent = `🔗 ${parsed.hostname.replace(/^www\./, "")}`;
-    a.title = url;
-    parent.appendChild(a);
-  }
-  if (punct) {
-    parent.appendChild(document.createTextNode(punct));
-  }
-}
 
 const appendTextWithMentions = (parent, text) => {
   text.split(MENTION_SPLIT).forEach((part) => {
@@ -624,68 +594,64 @@ const fmtBytes = (n) => {
   return `${(n / 1024).toFixed(1)} KB`;
 };
 
-// X-style pending-image previews: a grid of large rounded tiles under the
-// textarea (text above, images below), each with a floating ✕ remove button
-function renderAttachments(widget) {
-  const wrap = widget.els.attWrap;
-  const list = widget.els.pending || [];
-  if (!wrap) {
+// The feed composer's pending-image previews — the shared renderer (see
+// renderPendingAttachments). The list is always edited in place: the toolbar
+// holds this very array, and a reassigned copy would leave it pushing new
+// uploads into an orphaned list.
+function renderAttachments(widget, onChange) {
+  if (!widget.els.attWrap) {
     return;
   }
-  wrap.replaceChildren();
-  if (list.length === 0) {
-    wrap.hidden = true;
-    return;
-  }
-  wrap.hidden = false;
-  wrap.dataset.count = String(list.length);
+  renderPendingAttachments(widget.els.attWrap, widget.els.pending, onChange);
+  // redraws also follow an upload finishing or failing — re-check what can be sent
+  onChange?.();
+}
 
-  list.forEach((item) => {
-    const cell = el("div", "shoutbox__att-preview");
-    cell.title = item.status === "done" ? `${item.name}${item.meta ? ` — ${item.meta}` : ""}` : "";
+// Every carousel re-measures when the window resizes or the layout crosses
+// into / out of the theme's phone step. One shared listener each serves them
+// all, and drops the carousels that have left the document — one listener per
+// carousel used to stay behind for good.
+const PHONE_SLIDES = window.matchMedia("(width < 40rem)");
+const carousels = new Map(); // media block → its refresh function
+let carouselListenersBound = false;
 
-    if (item.status === "done" && item.short_url) {
-      const img = el("img", "shoutbox__att-img");
-      img.src = imageSrcFor(item.short_url);
-      img.alt = item.name;
-      cell.appendChild(img);
-    } else {
-      const ph = el("span", "shoutbox__att-ph");
-      ph.textContent = item.status === "failed" ? i18n("shoutbox.upload_failed") : "···";
-      if (item.status === "failed") {
-        ph.classList.add("shoutbox__att-ph--error");
-      }
-      cell.appendChild(ph);
+function trackCarousel(wrap, refresh) {
+  // rows are rebuilt rather than patched: forget the carousels that left
+  carousels.forEach((_, el) => {
+    if (!el.isConnected) {
+      carousels.delete(el);
     }
-
-    const remove = el("button", "shoutbox__att-remove");
-    remove.type = "button";
-    remove.title = i18n("shoutbox.attach_remove");
-    remove.setAttribute("aria-label", i18n("shoutbox.attach_remove"));
-    remove.innerHTML = iconHTML("xmark");
-    remove.addEventListener("click", () => {
-      widget.els.pending = widget.els.pending.filter((p) => p !== item);
-      renderAttachments(widget);
-      if (widget.els.sendBtn && widget.els.composer) {
-        widget.els.sendBtn.disabled =
-          widget.els.composer.value.replace(IMAGE_MD_RE_G, "").trim().length === 0 &&
-          !widget.els.pending.some((p) => p.status === "done");
+  });
+  carousels.set(wrap, refresh);
+  if (carouselListenersBound) {
+    return;
+  }
+  carouselListenersBound = true;
+  const run = () => {
+    carousels.forEach((fn, el) => {
+      if (el.isConnected) {
+        fn();
+      } else {
+        carousels.delete(el);
       }
     });
-    cell.appendChild(remove);
-
-    wrap.appendChild(cell);
-  });
+  };
+  window.addEventListener("resize", run, { passive: true });
+  PHONE_SLIDES.addEventListener("change", run);
 }
 
 // Build the message's media container: all images of one message join a
 // single block (X-style) — 1 image full-width, 2 side-by-side, 3+ a
 // scroll-snap carousel with peeking neighbours and arrow buttons. Every
-// image opens the lightbox; carousel neighbours scroll into place first.
+// image opens the lightbox (click, or Enter / Space from the keyboard);
+// carousel neighbours scroll into place first.
 function buildMediaBlock(items) {
   const wrap = el("div", "shoutbox__media");
   const open = (idx) =>
-    openLightbox(items.map((x) => ({ src: x.src, alt: x.alt })), idx);
+    openLightbox(
+      items.map((x) => ({ src: x.src, alt: x.alt })),
+      idx
+    );
   const img = (x, i) => {
     const im = el("img", "shoutbox__image");
     im.src = x.src;
@@ -700,7 +666,19 @@ function buildMediaBlock(items) {
       im.setAttribute("height", x.height);
     }
     im.addEventListener("load", () => im.classList.add("is-loaded"));
+    // keyboard-reachable: the image is the lightbox's button
+    im.setAttribute("role", "button");
+    im.tabIndex = 0;
+    if (!im.alt) {
+      im.setAttribute("aria-label", i18n("shoutbox.open_image"));
+    }
     im.addEventListener("click", () => open(i));
+    im.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        open(i);
+      }
+    });
     return im;
   };
   // note: the carousel deletes .loading on its own slides (eager)
@@ -734,10 +712,13 @@ function buildMediaBlock(items) {
     wrap.classList.toggle("is-end", track.scrollLeft >= max);
   };
 
-  // phones (<=30em): slides go full-width with natural aspect — the track
-  // height follows the current image so there are no letterbox bands
+  // phones (the stylesheet's < 40rem step, where the slides go full-width):
+  // the track height follows the current image so there are no letterbox
+  // bands
+  let heightTimer = null;
   const syncHeight = () => {
-    if (!window.matchMedia("(max-width: 30em)").matches) {
+    clearTimeout(heightTimer);
+    if (!PHONE_SLIDES.matches) {
       track.style.height = "";
       return;
     }
@@ -747,7 +728,10 @@ function buildMediaBlock(items) {
     if (!w || !Number.isFinite(w)) {
       return;
     }
-    const idx = Math.min(items.length - 1, Math.max(0, Math.round(track.scrollLeft / w)));
+    const idx = Math.min(
+      items.length - 1,
+      Math.max(0, Math.round(track.scrollLeft / w))
+    );
     const slide = track.children[idx];
     if (!slide) {
       return;
@@ -759,7 +743,6 @@ function buildMediaBlock(items) {
     syncHeight();
   };
 
-  let heightTimer = null;
   items.forEach((x, i) => {
     const slide = el("div", "shoutbox__media-slide");
     const im = img(x, i);
@@ -769,33 +752,36 @@ function buildMediaBlock(items) {
     track.appendChild(slide);
   });
   wrap.appendChild(track);
+  trackCarousel(wrap, refresh);
 
-  const step = (d) => track.scrollBy({ left: d * stepWidth(), behavior: "smooth" });
+  const step = (d) =>
+    track.scrollBy({ left: d * stepWidth(), behavior: scrollBehavior() });
 
-  const prev = el("button", "shoutbox__media-nav shoutbox__media-nav--prev");
-  prev.type = "button";
-  prev.setAttribute("aria-label", "\u2039");
-  prev.textContent = "\u2039";
-  prev.addEventListener("click", () => step(-1));
-  wrap.appendChild(prev);
-
-  const next = el("button", "shoutbox__media-nav shoutbox__media-nav--next");
-  next.type = "button";
-  next.setAttribute("aria-label", "\u203a");
-  next.textContent = "\u203a";
-  next.addEventListener("click", () => step(1));
-  wrap.appendChild(next);
+  const nav = (modifier, icon, labelKey, fn) => {
+    const button = el(
+      "button",
+      `shoutbox__media-nav shoutbox__media-nav--${modifier}`
+    );
+    button.type = "button";
+    button.setAttribute("aria-label", i18n(labelKey));
+    button.innerHTML = iconHTML(icon);
+    button.addEventListener("click", fn);
+    wrap.appendChild(button);
+    return button;
+  };
+  nav("prev", "chevron-left", "shoutbox.lightbox_prev", () => step(-1));
+  nav("next", "chevron-right", "shoutbox.lightbox_next", () => step(1));
 
   track.addEventListener(
     "scroll",
     () => {
       updateArrows();
+      // after the snap settles
       clearTimeout(heightTimer);
-      heightTimer = setTimeout(refresh, 120); // after the snap settles
+      heightTimer = setTimeout(refresh, 120);
     },
-    { passive: true },
+    { passive: true }
   );
-  window.addEventListener("resize", refresh, { passive: true });
   requestAnimationFrame(refresh);
 
   // clicking a peeking neighbour scrolls it into place; the centered image
@@ -811,7 +797,7 @@ function buildMediaBlock(items) {
     if (!centered) {
       track.scrollTo({
         left: slide.offsetLeft - track.offsetLeft - 2,
-        behavior: "smooth",
+        behavior: scrollBehavior(),
       });
     }
   });
@@ -899,8 +885,6 @@ function renderInline(parent, text) {
 
 // ── widget ───────────────────────────────────────────────────────────────────
 
-// ── widget ───────────────────────────────────────────────────────────────────
-
 export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   const widget = { rootEl, variant, els: {}, destroyed: false };
 
@@ -919,7 +903,9 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
 
     const tagsCard = el("div", "shoutbox-side__card shoutbox-side__card--tags");
     tagsCard.hidden = true;
-    tagsCard.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.side_tags")));
+    tagsCard.appendChild(
+      el("div", "shoutbox-side__title", i18n("shoutbox.side_tags"))
+    );
     widget.els.tagsList = el("div", "shoutbox-side__tag-list");
     tagsCard.appendChild(widget.els.tagsList);
     widget.els.tagsCard = tagsCard;
@@ -930,48 +916,39 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   }
   widget.mountEl = mount;
 
-  // head
-  const head = el("div", "shoutbox__head");
+  // head (panel only — the page itself has no title bar; the sidebar's
+  // About card names the board there)
   if (variant === "panel") {
-    head.appendChild(el("span", "shoutbox__title", `📝 ${i18n("shoutbox.title")}`));
+    const head = el("div", "shoutbox__head");
+    const title = el("span", "shoutbox__title");
+    // the community-section link's icon, so the panel and the navigation agree
+    title.innerHTML = iconHTML("compass");
+    title.appendChild(document.createTextNode(i18n("shoutbox.title")));
+    head.appendChild(title);
     // Full page: the jtech theme's Quick-look expand icon (jt sprite).
-    const open = el("button", "btn btn-flat no-text jt-card__peek shoutbox__open");
+    const open = el(
+      "button",
+      "btn btn-flat no-text jt-card__peek shoutbox__open"
+    );
     open.type = "button";
     open.title = i18n("shoutbox.open");
     open.setAttribute("aria-label", i18n("shoutbox.open"));
     open.innerHTML = JT_EXPAND_SVG;
     open.addEventListener("click", () => DiscourseURL.routeTo("/shoutbox"));
     head.appendChild(open);
-
-    // New message: hidden until the viewer payload proves posting rights.
-    const plus = el("button", "btn btn-flat no-text shoutbox__compose-toggle");
-    plus.type = "button";
-    plus.title = i18n("shoutbox.compose");
-    plus.setAttribute("aria-label", i18n("shoutbox.compose"));
-    plus.innerHTML = iconHTML("plus");
-    plus.hidden = true;
-    plus.addEventListener("click", () => {
-      const pop = widget.els.composePop;
-      pop.hidden = !pop.hidden;
-      if (!pop.hidden) {
-        widget.els.composer?.focus();
-      }
-    });
-    widget.els.plusBtn = plus;
-    head.appendChild(plus);
     mount.appendChild(head);
   }
 
-  // list
+  // list — core's spinner until the feed lands
   const list = el("ul", "shoutbox__list");
-  list.appendChild(el("li", "shoutbox__msg", "…"));
+  list.appendChild(messageRow());
   widget.els.list = list;
 
   // composer / login area — filled once the viewer payload arrives
-  const foot = el("div", "shoutbox__foot jt-card__foot");
+  const foot = el("div", "shoutbox__foot");
   widget.els.foot = foot;
 
-  const popovers = buildPopovers(widget);
+  const popovers = buildPopovers();
 
   if (variant === "page") {
     // X-style timeline: composer on top, feed below. The zero-height popovers
@@ -1000,7 +977,7 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
     }
     // newest first (memos/X style); pinned float to the top
     topLevel.sort(
-      (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.id - a.id,
+      (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.id - a.id
     );
     for (const m of topLevel) {
       const animate = m.id > cutoff;
@@ -1024,7 +1001,10 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
     const animate = isNew && m.id > lastSeenId;
     lastSeenId = Math.max(lastSeenId, m.id);
     // newest-first feed: new top-level rows go to the very top
-    widget.els.list.insertBefore(buildRow(widget, m, { animate }), widget.els.list.firstChild);
+    widget.els.list.insertBefore(
+      buildRow(widget, m, { animate }),
+      widget.els.list.firstChild
+    );
     renderSide(widget);
     applySearchFilter(widget);
     if (isNew || forceScroll) {
@@ -1048,12 +1028,35 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   };
 
   widget.showError = () => {
-    widget.els.list.replaceChildren(el("li", "shoutbox__msg", i18n("shoutbox.load_failed")));
+    widget.els.list.replaceChildren(
+      el("li", "shoutbox__msg", i18n("shoutbox.load_failed"))
+    );
   };
 
   widget.destroy = () => {
     widget.destroyed = true;
     widgets.delete(widget);
+    // a reply dialog or lightbox opened from this widget's rows goes with it
+    closeLayers();
+    if (openMenuState && rootEl.contains(openMenuState.menu)) {
+      closeMenu();
+    }
+    carousels.forEach((_, el) => {
+      if (rootEl.contains(el)) {
+        carousels.delete(el);
+      }
+    });
+    // what the widget built goes with it too: the mount node is left as it
+    // was found, so it can be mounted again (a leftover board would fail the
+    // auto-mount's "already has a board" check for good)
+    if (variant === "page") {
+      mount.remove();
+      widget.els.side?.remove();
+      rootEl.classList.remove("shoutbox-page-grid");
+    } else {
+      rootEl.replaceChildren();
+      rootEl.classList.remove("shoutbox", "shoutbox--panel");
+    }
   };
 
   widgets.add(widget);
@@ -1112,6 +1115,19 @@ export function unmountShoutbox(widget) {
   widget?.destroy();
 }
 
+// The list's placeholder row (core's spinner), also its empty / failed row.
+// An <li> only inside the feed's list — the detail page uses the same block
+// as a <div>.
+function messageRow(text, tag = "li") {
+  const row = el(tag, "shoutbox__msg");
+  if (text) {
+    row.textContent = text;
+  } else {
+    row.appendChild(el("div", "spinner"));
+  }
+  return row;
+}
+
 // ── pieces ───────────────────────────────────────────────────────────────────
 
 const esc = (s) => String(s ?? "");
@@ -1122,7 +1138,8 @@ const avatarSrc = (m, size = 48) =>
 const insertAtCursor = (textarea, text) => {
   const start = textarea.selectionStart ?? textarea.value.length;
   const end = textarea.selectionEnd ?? textarea.value.length;
-  textarea.value = textarea.value.slice(0, start) + text + textarea.value.slice(end);
+  textarea.value =
+    textarea.value.slice(0, start) + text + textarea.value.slice(end);
   const pos = start + text.length;
   textarea.setSelectionRange(pos, pos);
   textarea.focus();
@@ -1135,7 +1152,11 @@ const wrapSelection = (textarea, before, after = before) => {
   const end = textarea.selectionEnd ?? textarea.value.length;
   const sel = textarea.value.slice(start, end);
   textarea.value =
-    textarea.value.slice(0, start) + before + sel + after + textarea.value.slice(end);
+    textarea.value.slice(0, start) +
+    before +
+    sel +
+    after +
+    textarea.value.slice(end);
   const selStart = start + before.length;
   const selEnd = selStart + sel.length;
   textarea.setSelectionRange(selStart, selEnd);
@@ -1149,8 +1170,11 @@ const prefixLine = (textarea, prefix) => {
   const end = textarea.selectionEnd ?? textarea.value.length;
   const lineStart = textarea.value.lastIndexOf("\n", start - 1) + 1;
   const lines = textarea.value.slice(lineStart, end).split("\n");
-  const replaced = lines.map((l) => (l.startsWith(prefix) ? l : prefix + l)).join("\n");
-  textarea.value = textarea.value.slice(0, lineStart) + replaced + textarea.value.slice(end);
+  const replaced = lines
+    .map((l) => (l.startsWith(prefix) ? l : prefix + l))
+    .join("\n");
+  textarea.value =
+    textarea.value.slice(0, lineStart) + replaced + textarea.value.slice(end);
   const selEnd = lineStart + replaced.length;
   textarea.setSelectionRange(lineStart, selEnd);
   textarea.focus();
@@ -1168,14 +1192,11 @@ const el = (tag, cls, text) => {
   return node;
 };
 
-function buildRow(widget, m, { animate = false, isReply = false } = {}) {
-  const li = el("li", "shoutbox__item jt-card");
+// `tag` is "li" in the feed's list and "article" on the detail page, where the
+// cards share their container with the "Show replies" buttons
+function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
+  const li = el(tag, "shoutbox__item jt-card");
   li.dataset.id = m.id;
-  const replyRow = isReply || !!m.reply_to_id;
-  li.classList.toggle("shoutbox__item--reply", replyRow);
-  if (m.reply_to_id) {
-    li.dataset.replyTo = m.reply_to_id;
-  }
   if (m.pinned) {
     li.classList.add("shoutbox__item--pinned");
   }
@@ -1191,7 +1212,9 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
     av.src = avatarSrc(m, 48);
     av.alt = "";
     av.loading = "lazy";
-    if (m.user?.username) av.setAttribute("data-user-card", m.user.username);
+    if (m.user?.username) {
+      av.setAttribute("data-user-card", m.user.username);
+    }
     main.appendChild(av);
   }
   const col = el("div", "shoutbox__card-main-col");
@@ -1208,16 +1231,23 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   meta.appendChild(author);
   const flags = el("span", "jt-card__flags");
   if (m.pinned) {
-    flags.appendChild(el("span", "jt-pill", `📌 ${i18n("shoutbox.pinned_label")}`));
+    const pill = el("span", "jt-pill");
+    pill.innerHTML = iconHTML("thumbtack");
+    pill.appendChild(document.createTextNode(i18n("shoutbox.pinned_label")));
+    flags.appendChild(pill);
   }
   const menuBtn = el("button", "jt-card__peek btn btn-flat no-text");
   menuBtn.type = "button";
   menuBtn.innerHTML = iconHTML("ellipsis-vertical");
   menuBtn.title = i18n("shoutbox.menu");
   menuBtn.setAttribute("aria-label", i18n("shoutbox.menu"));
+  menuBtn.setAttribute("aria-haspopup", "menu");
+  menuBtn.setAttribute("aria-expanded", "false");
   menuBtn.addEventListener("click", (event) => {
     event.stopPropagation();
-    openRowMenu(widget, m, meta);
+    openRowMenu(m, menuBtn, {
+      permalink: `${window.location.origin}/shoutbox#m-${m.id}`,
+    });
   });
   flags.appendChild(menuBtn);
   meta.appendChild(flags);
@@ -1233,29 +1263,20 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
   // clicking ANYWHERE on the card opens the per-message detail page — the
-  // card already advertises this with cursor: pointer (memos/X affordance).
-  // Links, buttons, the avatar, the stats strip and the lightbox media keep
-  // their own behavior, and the in-place editor suppresses navigation
-  // entirely. The avatar (core's user card, via data-user-card) must never
-  // navigate: core positions that card on the clicked element once the
-  // profile has loaded, and a navigation has torn this row — and with it the
-  // avatar — down by then, dropping the card into the viewport's corner.
-  li.addEventListener("click", (event) => {
-    if (
-      event.target.closest("a, button, [data-user-card], .shoutbox__media, .shoutbox__foot") ||
-      li.classList.contains("shoutbox__item--editing")
-    ) {
-      return;
-    }
-    DiscourseURL.routeTo(`/shoutbox/m/${m.id}`);
-  });
+  // card already advertises this with cursor: pointer (memos/X affordance)
+  li.addEventListener("click", (event) => onCardClick(event, li, m));
 
   col.appendChild(body);
+  main.appendChild(col);
+  li.appendChild(main);
 
   // foot: stats (comment / like / views / time)
   const foot = el("div", "shoutbox__foot jt-card__foot");
 
-  const commentBtn = el("button", "shoutbox__stat-btn jt-card__stat shoutbox__comment-btn");
+  const commentBtn = el(
+    "button",
+    "shoutbox__stat-btn jt-card__stat shoutbox__comment-btn"
+  );
   commentBtn.type = "button";
   commentBtn.innerHTML = iconHTML("far-comment");
   if (m.reply_count > 0) {
@@ -1266,10 +1287,11 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   commentBtn.addEventListener("click", () => openReplyModal(widget, m));
   foot.appendChild(commentBtn);
 
-  const likeBtn = el("button", "shoutbox__stat-btn jt-card__stat shoutbox__like");
+  const likeBtn = el(
+    "button",
+    "shoutbox__stat-btn jt-card__stat shoutbox__like"
+  );
   likeBtn.type = "button";
-  likeBtn.title = i18n("shoutbox.like");
-  likeBtn.setAttribute("aria-label", i18n("shoutbox.like"));
   renderLikeBtn(likeBtn, m);
   likeBtn.addEventListener("click", () => toggleLike(widget, m, likeBtn));
   foot.appendChild(likeBtn);
@@ -1280,21 +1302,23 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
     iconHTML("far-eye") + '<span class="number">' + (m.views || 0) + "</span>";
   foot.appendChild(views);
 
-  const activity = el("span", "shoutbox__stat-btn jt-card__stat --activity");
   const date = new Date(m.created_at);
   if (!isNaN(date.getTime())) {
+    // the timestamp is the permalink to the message's page (X) — the card's
+    // keyboard route in, and what a modifier click opens
+    const permalink = makeLink(
+      `/shoutbox/m/${m.id}`,
+      "shoutbox__stat-btn jt-card__stat --activity shoutbox__permalink"
+    );
     const time = el("span", "relative-date");
     // data-time (epoch ms) is what Discourse's 60s updateRelativeAge pass
     // re-reads — without it the refresher renders "Invalid date"
     time.dataset.time = date.getTime();
     time.textContent = relativeAge(date, { format: "tiny" });
     time.title = date.toLocaleString();
-    activity.appendChild(time);
-    foot.appendChild(activity);
+    permalink.appendChild(time);
+    foot.appendChild(permalink);
   }
-
-  main.appendChild(col);
-  li.appendChild(main);
 
   // X-style media breakout: images render full card width, flush under the
   // avatar axis — hoisted out of the content column
@@ -1315,18 +1339,63 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   return li;
 }
 
+// A message card opens its detail page from anywhere on the card. Links,
+// buttons, the avatar (core's user card), the media and the stats strip keep
+// their own behaviour, and the in-place editor suppresses navigation
+// entirely — as does a text selection. Modifier clicks open the permalink
+// instead (new tab / new window), like the theme's topic cards.
+// The avatar (core's user card, via data-user-card) must never navigate:
+// core positions that card on the clicked element once the profile has
+// loaded, and a navigation has torn this row — and with it the avatar — down
+// by then, dropping the card into the viewport's corner.
+function onCardClick(event, li, m) {
+  if (
+    event.target.closest(
+      "a, button, [data-user-card], .shoutbox__media, .shoutbox__foot"
+    ) ||
+    li.classList.contains("shoutbox__item--editing") ||
+    String(window.getSelection()).length > 0
+  ) {
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.shiftKey) {
+    event.preventDefault();
+    li.querySelector(".shoutbox__permalink")?.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        shiftKey: event.shiftKey,
+      })
+    );
+    return;
+  }
+  DiscourseURL.routeTo(`/shoutbox/m/${m.id}`);
+}
+
+// Solid heart once liked — Discourse's own like-state icon — and the button
+// reads as a toggle to assistive tech.
 function renderLikeBtn(btn, m) {
+  const liked = !!m.liked;
   btn.innerHTML =
-    iconHTML("far-heart") +
-    (m.like_count > 0 ? '<span class="number">' + m.like_count + "</span>" : "");
-  btn.classList.toggle("is-liked", !!m.liked);
+    iconHTML(liked ? "heart" : "far-heart") +
+    (m.like_count > 0
+      ? '<span class="number">' + m.like_count + "</span>"
+      : "");
+  btn.classList.toggle("is-liked", liked);
+  btn.title = i18n(liked ? "shoutbox.unlike" : "shoutbox.like");
+  btn.setAttribute("aria-label", btn.title);
+  btn.setAttribute("aria-pressed", String(liked));
 }
 
 function toggleLike(widget, m, btn) {
   if (!viewer?.signed_in) {
-    window.location.href = "/login";
+    DiscourseURL.routeTo("/login");
     return;
   }
+  const wasLiked = btn.classList.contains("is-liked");
   btn.disabled = true;
   ajax(`/shoutbox/messages/${m.id}/like`, { type: "POST" })
     .then((payload) => {
@@ -1336,44 +1405,223 @@ function toggleLike(widget, m, btn) {
         msg.liked = payload.liked;
       }
       renderLikeBtn(btn, msg || Object.assign({}, m, payload));
+      // the heart of a like just given bumps, like Discourse's own
+      if (!wasLiked && payload.liked) {
+        btn.classList.remove("is-bump");
+        void btn.offsetWidth; // restart the animation
+        btn.classList.add("is-bump");
+        btn.addEventListener(
+          "animationend",
+          () => btn.classList.remove("is-bump"),
+          {
+            once: true,
+          }
+        );
+      }
     })
-    .catch((err) => {
-      window.alert(err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"));
-    })
+    .catch((err) => reportError(err))
     .finally(() => {
       btn.disabled = false;
     });
 }
 
-function deleteMessage(widget, m) {
-  if (!window.confirm(i18n("shoutbox.confirm_delete"))) {
-    return;
-  }
-  ajax(`/shoutbox/messages/${m.id}.json`, { type: "DELETE" }).catch((err) => {
-    window.alert(err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"));
+// Delete behind Discourse's own confirmation; the live "deleted" event then
+// removes the row on every mounted surface.
+function deleteMessage(m, { onDone } = {}) {
+  dialog()?.deleteConfirm({
+    message: i18n("shoutbox.confirm_delete"),
+    didConfirm: () =>
+      ajax(`/shoutbox/messages/${m.id}.json`, { type: "DELETE" })
+        .then(() => onDone?.())
+        .catch((err) => reportError(err)),
   });
 }
 
-function copyMessageLink(m) {
-  const url = `${window.location.origin}/shoutbox#m-${m.id}`;
-  navigator.clipboard
-    ? navigator.clipboard.writeText(url).catch(() => {})
-    : window.prompt(i18n("shoutbox.copy_link"), url);
-  window.alert(i18n("shoutbox.copied"));
+// staff: float a message to the top (the "pinned" event re-sorts the feed)
+function togglePin(m, { onDone } = {}) {
+  return ajax(`/shoutbox/messages/${m.id}/pin`, { type: "POST" })
+    .then((payload) => onDone?.(payload))
+    .catch((err) => reportError(err));
+}
+
+// "done" notices are toasts, like everywhere else in Discourse (core's own
+// "copied" toast: short, success theme, the message in `data`); a clipboard
+// that refuses gets the link shown instead of copied
+function copyMessageLink(url) {
+  const copied = () =>
+    toasts()?.success({
+      duration: "short",
+      data: { message: i18n("shoutbox.copied") },
+    });
+  const fallback = () => dialog()?.alert(url);
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(url).then(copied, fallback);
+  } else {
+    fallback();
+  }
+}
+
+// The items of a message's menu. The feed and the detail page share it; a
+// surface that needs its own follow-up (the detail page re-renders its
+// message in place instead of relying on the live events) passes hooks.
+function rowMenuItems(m, { permalink, onEdit, onDelete, onPin } = {}) {
+  const items = [];
+  if (m.can_edit) {
+    items.push({
+      label: i18n("shoutbox.edit"),
+      onPick: () => (onEdit ? onEdit() : startEdit(m)),
+    });
+  }
+  if (m.can_delete) {
+    items.push({
+      label: i18n("shoutbox.delete"),
+      danger: true,
+      onPick: () => (onDelete ? onDelete() : deleteMessage(m)),
+    });
+  }
+  if (viewer?.staff) {
+    items.push({
+      label: i18n(m.pinned ? "shoutbox.unpin" : "shoutbox.pin"),
+      onPick: () => (onPin ? onPin() : togglePin(m)),
+    });
+  }
+  items.push({
+    label: i18n("shoutbox.copy_link"),
+    onPick: () => copyMessageLink(permalink),
+  });
+  return items;
+}
+
+// One menu is open at a time.
+let openMenuState = null;
+
+function closeMenu({ restoreFocus = false } = {}) {
+  const state = openMenuState;
+  if (!state) {
+    return;
+  }
+  openMenuState = null;
+  document.removeEventListener("click", state.onOutside, true);
+  document.removeEventListener("keydown", state.onKeydown, true);
+  document.removeEventListener("focusin", state.onFocus);
+  state.trigger.setAttribute("aria-expanded", "false");
+  if (restoreFocus) {
+    state.trigger.focus();
+  }
+  // core's menu exit: dissolves upward, then it is gone
+  const { menu } = state;
+  const done = () => menu.remove();
+  menu.classList.add("is-closing");
+  menu.addEventListener("animationend", done, { once: true });
+  setTimeout(done, 200);
+}
+
+// A menu under its trigger, the way core's own menus behave: it drops in,
+// focus moves to its first item (the ring only shows for keyboard use), ↑ / ↓
+// walk the items, Esc closes and hands focus back to the trigger, and a
+// click outside, Tab or focus leaving closes it as well.
+function openMenu(trigger, items, { anchor = trigger.parentElement } = {}) {
+  if (!items.length) {
+    return;
+  }
+  const toggle = openMenuState?.trigger === trigger;
+  closeMenu();
+  if (toggle) {
+    return;
+  }
+
+  const menu = el("div", "shoutbox__menu");
+  menu.setAttribute("role", "menu");
+  const buttons = items.map((item) => {
+    const b = el(
+      "button",
+      "shoutbox__menu-item" + (item.danger ? " is-danger" : "")
+    );
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.tabIndex = -1;
+    b.textContent = item.label;
+    b.addEventListener("click", () => {
+      closeMenu({ restoreFocus: true });
+      item.onPick?.();
+    });
+    menu.appendChild(b);
+    return b;
+  });
+  anchor.appendChild(menu);
+  trigger.setAttribute("aria-expanded", "true");
+  // a pointer landing on an item moves the focus with it, so the highlight
+  // never splits between a hovered row and the focused one
+  menu.addEventListener("mouseover", (event) => {
+    const item = event.target.closest('[role="menuitem"]');
+    if (item && item !== document.activeElement) {
+      item.focus({ preventScroll: true });
+    }
+  });
+
+  const state = {
+    trigger,
+    menu,
+    onOutside: (event) => {
+      if (!menu.contains(event.target) && !trigger.contains(event.target)) {
+        closeMenu();
+      }
+    },
+    onKeydown: (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu({ restoreFocus: true });
+      } else if (event.key === "Tab") {
+        // focus is moving on — the menu goes with it
+        closeMenu();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const i = buttons.indexOf(document.activeElement);
+        const step = event.key === "ArrowDown" ? 1 : buttons.length - 1;
+        buttons[(i + step) % buttons.length].focus();
+      }
+    },
+    onFocus: (event) => {
+      if (!menu.contains(event.target)) {
+        closeMenu();
+      }
+    },
+  };
+  openMenuState = state;
+  // armed once the opening click has finished propagating
+  setTimeout(() => {
+    if (openMenuState === state) {
+      document.addEventListener("click", state.onOutside, true);
+      document.addEventListener("keydown", state.onKeydown, true);
+      document.addEventListener("focusin", state.onFocus);
+    }
+  }, 0);
+  buttons[0].focus();
+}
+
+function openRowMenu(m, trigger, hooks) {
+  openMenu(trigger, rowMenuItems(m, hooks), {
+    // the meta row / the name row is the positioned ancestor
+    anchor: trigger.closest(".jt-card__meta, .shoutbox-detail__who"),
+  });
 }
 
 // X-style in-place editing: the row itself turns into an editor (textarea +
 // removable image previews + Cancel/Save). editing = { id, text, pending } —
 // state lives on the module so a background refresh can rebuild the editor
 // without losing typed content.
-function startEdit(widget, m) {
+function startEdit(m) {
   if (editing) {
     return;
   }
   const images = [...m.message.matchAll(/!\[([^\]\n]*)\]\(([^)\s]+)[^)]*\)/g)];
   editing = {
     id: m.id,
-    text: m.message.replace(IMAGE_MD_RE_G, "").replace(/\n{3,}/g, "\n\n").trim(),
+    text: m.message
+      .replace(IMAGE_MD_RE_G, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim(),
     pending: images.map((g, i) => ({
       id: `edit-${g[1] || i}`,
       name: g[1] || "image",
@@ -1385,108 +1633,124 @@ function startEdit(widget, m) {
   widgets.forEach((w) => w.updateRow(m));
 }
 
+// pending uploads join a message as image markdown lines, one per upload
+function attachmentMarkdown(list) {
+  return (list || [])
+    .filter((p) => p.status === "done" && p.short_url)
+    .map(
+      (p) =>
+        `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`
+    )
+    .join("");
+}
+
+// A text button that waits on a request: disabled and "Posting…" while it
+// runs, back to its own label after.
+function setBusy(button, busy, busyLabel) {
+  if (!button) {
+    return;
+  }
+  button.dataset.idleLabel ||= button.textContent;
+  button.disabled = busy;
+  button.textContent = busy ? busyLabel : button.dataset.idleLabel;
+}
+
+// The editor's body: textarea, image tiles, toolbar, Cancel + Save. Shared by
+// the feed's in-place row editor and the detail page. Returns the Save
+// button — the caller binds the request that fits its surface. The textarea
+// mirrors into `editing.text` as it is typed.
+function buildEditorBody(host, { onCancel }) {
+  const ta = el("textarea", "shoutbox__edit-input");
+  ta.value = editing.text;
+  ta.maxLength = viewer?.max_length || 200;
+  ta.rows = 3;
+  ta.setAttribute("aria-label", i18n("shoutbox.editing"));
+  ta.addEventListener("input", () => {
+    editing.text = ta.value;
+  });
+  makeAutoGrow(ta);
+  host.appendChild(ta);
+
+  // image tiles — rebuilt from editing.pending so uploads can land mid-edit
+  const grid = el("div", "shoutbox__attachments");
+  const renderGrid = () =>
+    renderPendingAttachments(grid, editing.pending, null);
+  renderGrid();
+  host.appendChild(grid);
+
+  const bar = el("div", "shoutbox__edit-bar");
+  bar.appendChild(
+    buildComposerToolbar(ta, host, {
+      pending: editing.pending,
+      onUpload: renderGrid,
+    })
+  );
+
+  const actions = el("div", "shoutbox__composer-actions");
+  const cancelBtn = el("button", "btn btn-default shoutbox__edit-cancel");
+  cancelBtn.type = "button";
+  cancelBtn.textContent = i18n("shoutbox.cancel");
+  cancelBtn.addEventListener("click", onCancel);
+  actions.appendChild(cancelBtn);
+
+  const saveBtn = el(
+    "button",
+    "btn btn-primary shoutbox__send shoutbox__edit-save"
+  );
+  saveBtn.type = "button";
+  saveBtn.textContent = i18n("shoutbox.save");
+  actions.appendChild(saveBtn);
+  bar.appendChild(actions);
+  host.appendChild(bar);
+
+  ta.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onCancel();
+    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      saveBtn.click();
+    }
+  });
+
+  // Focus once the editor is in the document: the feed builds a row before it
+  // replaces the old one, and a detached textarea cannot take focus (the focus
+  // would fall to <body> when the old row — and the button that opened the
+  // editor — goes away).
+  const focusEditor = () => {
+    if (ta.isConnected) {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  };
+  if (ta.isConnected) {
+    focusEditor();
+  } else {
+    requestAnimationFrame(focusEditor);
+  }
+  return saveBtn;
+}
+
 // Replace a row's body with the editor; called from buildRow when the row
 // belongs to the message being edited. Layout follows memos: borderless
-// textarea, image tiles, then a bottom bar with [+] (add images) on the left
-// and Cancel/Save on the right.
+// textarea, image tiles, then a bottom bar with the toolbar on the left and
+// Cancel / Save on the right.
 function applyRowEditor(widget, li, m) {
   li.classList.add("shoutbox__item--editing");
   // the hoisted media block (card-level since the breakout) would duplicate
   // the editor's pending previews — remove it; buildRow restores on save
   li.querySelector(":scope > .shoutbox__media")?.remove();
   const body = li.querySelector(".shoutbox__body");
-  const foot = li.querySelector(".shoutbox__foot");
   if (!body) {
     return;
   }
-  foot?.style.setProperty("display", "none");
   // wipe the rendered text first — the body must hold ONLY the editor, or
   // the original content stays visible above the textarea (duplicated)
   body.replaceChildren();
   body.classList.add("shoutbox__body--editing");
 
-  const ta = el("textarea", "shoutbox__edit-input");
-  ta.value = editing.text;
-  ta.maxLength = viewer?.max_length || 200;
-  ta.rows = 3;
-  ta.addEventListener("input", () => {
-    editing.text = ta.value;
-  });
-  makeAutoGrow(ta);
-  ta.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      cancelRowEdit(m);
-    } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      saveRowEdit(widget, ta, saveBtn);
-    }
-  });
-  body.appendChild(ta);
-
-  // image tiles — rebuilt from editing.pending so uploads can land mid-edit
-  const grid = el("div", "shoutbox__attachments");
-  const renderGrid = () => {
-    grid.replaceChildren();
-    grid.dataset.count = String(editing.pending.length);
-    grid.hidden = editing.pending.length === 0;
-    editing.pending.forEach((item) => {
-      const cell = el("div", "shoutbox__att-preview");
-      cell.title = item.status === "done" ? item.name : "";
-      if (item.status === "done" && item.short_url) {
-        const img = el("img", "shoutbox__att-img");
-        img.src = imageSrcFor(item.short_url);
-        img.alt = item.name;
-        cell.appendChild(img);
-      } else {
-        const ph = el("span", "shoutbox__att-ph");
-        ph.textContent = item.status === "failed" ? i18n("shoutbox.upload_failed") : "···";
-        if (item.status === "failed") {
-          ph.classList.add("shoutbox__att-ph--error");
-        }
-        cell.appendChild(ph);
-      }
-      const remove = el("button", "shoutbox__att-remove");
-      remove.type = "button";
-      remove.title = i18n("shoutbox.attach_remove");
-      remove.setAttribute("aria-label", i18n("shoutbox.attach_remove"));
-      remove.innerHTML = iconHTML("xmark");
-      remove.addEventListener("click", () => {
-        editing.pending = editing.pending.filter((p) => p !== item);
-        renderGrid();
-      });
-      cell.appendChild(remove);
-      grid.appendChild(cell);
-    });
-  };
-  renderGrid();
-  body.appendChild(grid);
-
-  // full composer toolbar — Cancel + Save on the right
-  const bar = el("div", "shoutbox__edit-bar");
-  const icons = buildComposerToolbar(ta, body, {
-    pending: editing.pending,
-    onUpload: () => renderGrid(),
-  });
-  bar.appendChild(icons);
-
-  const actions = el("div", "shoutbox__edit-actions");
-  const cancelBtn = el("button", "shoutbox__edit-cancel");
-  cancelBtn.type = "button";
-  cancelBtn.textContent = i18n("shoutbox.cancel");
-  cancelBtn.addEventListener("click", () => cancelRowEdit(m));
-  actions.appendChild(cancelBtn);
-
-  const saveBtn = el("button", "shoutbox__send shoutbox__edit-save");
-  saveBtn.type = "button";
-  saveBtn.textContent = i18n("shoutbox.save");
-  saveBtn.addEventListener("click", () => saveRowEdit(widget, ta, saveBtn));
-  actions.appendChild(saveBtn);
-  bar.appendChild(actions);
-
-  body.appendChild(bar);
-  ta.focus();
-  ta.setSelectionRange(ta.value.length, ta.value.length);
+  const saveBtn = buildEditorBody(body, { onCancel: () => cancelRowEdit(m) });
+  saveBtn.addEventListener("click", () => saveRowEdit(saveBtn));
 }
 
 function cancelRowEdit(m) {
@@ -1495,18 +1759,24 @@ function cancelRowEdit(m) {
   widgets.forEach((w) => w.updateRow(current));
 }
 
-function saveRowEdit(widget, ta, saveBtn) {
-  const attachMd = (editing.pending || [])
-    .filter((p) => p.status === "done" && p.short_url)
-    .map((p) => `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`)
-    .join("");
-  const text = (ta.value.trim() + attachMd).trim();
+// PUT the edited text (plus its image markdown) on every surface that shows
+// the message: each mounted widget re-renders it from the response.
+function saveRowEdit(saveBtn) {
+  if (!editing) {
+    return;
+  }
+  const id = editing.id;
+  const text = (
+    editing.text.trim() + attachmentMarkdown(editing.pending)
+  ).trim();
   if (!text) {
     return;
   }
-  saveBtn.disabled = true;
-  saveBtn.textContent = i18n("shoutbox.posting");
-  ajax(`/shoutbox/messages/${editing.id}.json`, { type: "PUT", data: { message: text } })
+  setBusy(saveBtn, true, i18n("shoutbox.posting"));
+  ajax(`/shoutbox/messages/${id}.json`, {
+    type: "PUT",
+    data: { message: text },
+  })
     .then((payload) => {
       if (payload?.message) {
         messages.set(payload.message.id, payload.message);
@@ -1515,62 +1785,149 @@ function saveRowEdit(widget, ta, saveBtn) {
       }
     })
     .catch((err) => {
-      const msg =
-        err?.jqXHR?.responseJSON?.errors?.[0] ||
-        (err?.jqXHR?.status === 429 ? i18n("shoutbox.rate_limited") : i18n("shoutbox.send_failed"));
-      window.alert(msg);
-      saveBtn.disabled = false;
-      saveBtn.textContent = i18n("shoutbox.save");
+      setBusy(saveBtn, false);
+      reportError(err);
     });
 }
 
-function openRowMenu(widget, m, container) {
-  container.querySelector(":scope > .shoutbox__menu")?.remove();
-  const menu = el("div", "shoutbox__menu");
-  const add = (label, cls, fn) => {
-    const b = el("button", "shoutbox__menu-item" + (cls ? " " + cls : ""));
-    b.type = "button";
-    b.textContent = label;
-    b.addEventListener("click", () => {
-      menu.remove();
-      document.removeEventListener("click", close);
-      fn();
-    });
-    menu.appendChild(b);
+// ── modal layers ─────────────────────────────────────────────────────────────
+// A modal layer — the reply dialog, the lightbox — behaves like a core modal:
+// focus moves in and stays in, Esc and a tap on the dimmer close it, and
+// focus returns to whatever opened it. The dimmer's exit animation ends the
+// layer; under prefers-reduced-motion the theme collapses it to nothing, and
+// a timer follows in case no animation ever reports.
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const openLayers = new Set();
+
+// No layer outlives the surface that opened it: a widget's teardown and
+// every route change call this.
+export function closeLayers() {
+  openLayers.forEach((layer) => layer.close());
+}
+
+// the popovers that hang off a layer itself (they anchor to its frame, the
+// overlay's only child)
+const LAYER_POPOVER_OPEN =
+  ".shoutbox__reply > :is(.shoutbox__reply-emoji, .shoutbox__tag-pop):not([hidden])";
+
+function openLayer(layer, { label, initialFocus, onClose, onKey }) {
+  const trigger = document.activeElement;
+  let phase = "open"; // open → exiting → done
+  let exitTimer = null;
+
+  layer.tabIndex = -1;
+  layer.setAttribute("role", "dialog");
+  layer.setAttribute("aria-modal", "true");
+  if (label) {
+    layer.setAttribute("aria-label", label);
+  }
+  document.body.appendChild(layer);
+
+  const finish = () => {
+    if (phase === "done") {
+      return;
+    }
+    phase = "done";
+    clearTimeout(exitTimer);
+    layer.remove();
+    layer.removeEventListener("animationend", onDimmerEnd);
+    document.removeEventListener("keydown", onKeydown, true);
+    openLayers.delete(api);
+    // back to whatever opened the layer, if it is still on screen
+    if (trigger && trigger !== document.body && trigger.isConnected) {
+      trigger.focus?.();
+    }
+    onClose?.();
   };
 
-  if (m.can_edit) {
-    add(i18n("shoutbox.edit"), "", () => startEdit(widget, m));
-  }
-  if (m.can_delete) {
-    add(i18n("shoutbox.delete"), "is-danger", () => deleteMessage(widget, m));
-  }
-  if (viewer?.staff) {
-    add(i18n(m.pinned ? "shoutbox.unpin" : "shoutbox.pin"), "", () => {
-      ajax(`/shoutbox/messages/${m.id}/pin`, { type: "POST" }).catch((err) => {
-        window.alert(err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"));
-      });
-    });
-  }
-  add(i18n("shoutbox.copy_link"), "", () => copyMessageLink(m));
-
-  container.appendChild(menu);
-  const close = (event) => {
-    if (!menu.contains(event.target)) {
-      menu.remove();
-      document.removeEventListener("click", close);
+  // the dimmer is the layer's ::before — its exit animation is the one to
+  // wait for (the content's reports on itself, the dimmer's on the layer)
+  const onDimmerEnd = (event) => {
+    if (event.pseudoElement) {
+      finish();
     }
   };
-  setTimeout(() => document.addEventListener("click", close), 0);
+
+  const close = () => {
+    if (phase !== "open") {
+      return;
+    }
+    phase = "exiting";
+    layer.classList.add("is-exiting");
+    layer.addEventListener("animationend", onDimmerEnd);
+    exitTimer = setTimeout(finish, 400);
+  };
+
+  const onKeydown = (event) => {
+    if (phase !== "open") {
+      return;
+    }
+    if (event.key === "Escape") {
+      // a popover of the layer's own (the emoji picker, the # suggestions)
+      // is open: it takes this Escape — it closes, the layer stays
+      if (layer.querySelector(LAYER_POPOVER_OPEN)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key !== "Tab") {
+      onKey?.(event);
+      return;
+    }
+    // Tab cycles inside the layer
+    const focusable = [...layer.querySelectorAll(FOCUSABLE)].filter(
+      (node) => node.getClientRects().length > 0
+    );
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const active = document.activeElement;
+    if (!first) {
+      event.preventDefault();
+      layer.focus();
+    } else if (
+      event.shiftKey &&
+      (active === first || active === layer || !layer.contains(active))
+    ) {
+      event.preventDefault();
+      last.focus();
+    } else if (
+      !event.shiftKey &&
+      (active === last || active === layer || !layer.contains(active))
+    ) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  // a tap on the dimmer targets the layer itself
+  layer.addEventListener("click", (event) => {
+    if (event.target === layer) {
+      close();
+    }
+  });
+  document.addEventListener("keydown", onKeydown, true);
+
+  const api = {
+    layer,
+    close,
+    get closed() {
+      return phase !== "open";
+    },
+  };
+  openLayers.add(api);
+
+  (initialFocus || layer).focus({ preventScroll: true });
+  return api;
 }
 
-// memos-style inline comment box under a message row: submit posts the
-// message as a reply (reply_to_id), rendered indented under its parent.
-// X-style reply modal, opened from the comment stat: the parent message on
-// top, viewer avatar + input + (image / emoji) icons with the publish arrow at
-// the toolbar row's right end; the corner × closes.
-// Submitting closes the modal — the MessageBus "created" event bumps the
-// parent's count on every mounted feed.
+// X-style reply dialog, opened from the comment stat: the parent message on
+// top, viewer avatar + input + toolbar with the publish arrow at the toolbar
+// row's right end; the corner × closes. Submitting closes it — the MessageBus
+// "created" event bumps the parent's count on every mounted feed.
 function openReplyModal(widget, m, opts = {}) {
   if (!viewer?.signed_in) {
     DiscourseURL.routeTo("/login");
@@ -1579,28 +1936,16 @@ function openReplyModal(widget, m, opts = {}) {
   const parent = messages.get(m.id) || m;
 
   const overlay = el("div", "shoutbox__reply-overlay");
-  const dialog = el("div", "shoutbox__reply");
-
-  const close = () => {
-    overlay.remove();
-    document.removeEventListener("keydown", escHandler);
-  };
-  const escHandler = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close();
-    }
-  };
+  const frame = el("div", "shoutbox__reply");
 
   // close (×) pinned to the dialog's top-right corner — the only way to
-  // dismiss from inside the card (Esc and a tap on the backdrop still work)
-  const closeBtn = el("button", "shoutbox__reply-close");
+  // dismiss from inside the card (Esc and a tap on the dimmer still work)
+  const closeBtn = el("button", "btn btn-flat no-text shoutbox__reply-close");
   closeBtn.type = "button";
   closeBtn.title = i18n("shoutbox.close");
   closeBtn.setAttribute("aria-label", i18n("shoutbox.close"));
   closeBtn.innerHTML = iconHTML("xmark");
-  closeBtn.addEventListener("click", close);
-  dialog.appendChild(closeBtn);
+  frame.appendChild(closeBtn);
 
   // X reply-thread: the parent author's avatar and mine share one vertical
   // rail, joined by a thin lineage line; the right column stacks the parent
@@ -1611,7 +1956,9 @@ function openReplyModal(widget, m, opts = {}) {
     const img = el("img", "shoutbox__reply-avatar");
     img.src = parent.user.avatar_template.replace("{size}", "96");
     img.alt = "";
-    if (parent.user?.username) img.setAttribute("data-user-card", parent.user.username);
+    if (parent.user?.username) {
+      img.setAttribute("data-user-card", parent.user.username);
+    }
     rail.appendChild(img);
   }
   rail.appendChild(el("span", "shoutbox__reply-line"));
@@ -1623,7 +1970,9 @@ function openReplyModal(widget, m, opts = {}) {
   const name = makeLink(userHref(parent), "shoutbox__reply-name");
   name.textContent = parent.user?.name || parent.user?.username || "?";
   who.appendChild(name);
-  who.appendChild(el("span", "shoutbox__reply-handle", `@${parent.user?.username || "?"}`));
+  who.appendChild(
+    el("span", "shoutbox__reply-handle", `@${parent.user?.username || "?"}`)
+  );
   const date = new Date(parent.created_at);
   if (!isNaN(date.getTime())) {
     const time = el("span", "shoutbox__reply-time");
@@ -1637,13 +1986,10 @@ function openReplyModal(widget, m, opts = {}) {
   renderRichText(content, parent.message || "", parent.media);
   card.appendChild(content);
 
-  card.appendChild(
-    el(
-      "div",
-      "shoutbox__replying-to",
-      i18n("shoutbox.replying_to", { username: parent.user?.username || "?" }),
-    ),
-  );
+  const replyingTo = i18n("shoutbox.replying_to", {
+    username: parent.user?.username || "?",
+  });
+  card.appendChild(el("div", "shoutbox__replying-to", replyingTo));
   main.appendChild(card);
 
   // reply composer: my avatar sits directly in front of the input (X), the
@@ -1663,65 +2009,37 @@ function openReplyModal(widget, m, opts = {}) {
   ta.rows = 1;
   ta.maxLength = viewer?.max_length || 200;
   ta.placeholder = i18n("shoutbox.reply_placeholder");
+  ta.setAttribute("aria-label", i18n("shoutbox.reply_placeholder"));
   col.appendChild(ta);
 
-  // pending image previews — same X-style grid as the main composer
+  // pending image previews — the same tiles as the main composer
   const pending = [];
   const attWrap = el("div", "shoutbox__attachments");
   attWrap.hidden = true;
   col.appendChild(attWrap);
 
+  const update = () => {
+    if (!publish.classList.contains("is-posting")) {
+      publish.disabled =
+        ta.value.trim().length === 0 &&
+        !pending.some((p) => p.status === "done");
+    }
+  };
+  // redraws also follow an upload finishing or failing — re-check the button
   const renderPreviews = () => {
-    attWrap.replaceChildren();
-    attWrap.hidden = pending.length === 0;
-    attWrap.dataset.count = String(pending.length);
-    pending.forEach((item) => {
-      const cell = el("div", "shoutbox__att-preview");
-      cell.title = item.status === "done" ? item.name : "";
-      if (item.status === "done" && item.short_url) {
-        const img = el("img", "shoutbox__att-img");
-        img.src = imageSrcFor(item.short_url);
-        img.alt = item.name;
-        cell.appendChild(img);
-      } else {
-        const ph = el("span", "shoutbox__att-ph");
-        ph.textContent =
-          item.status === "failed" ? i18n("shoutbox.upload_failed") : "\u00b7\u00b7\u00b7";
-        if (item.status === "failed") {
-          ph.classList.add("shoutbox__att-ph--error");
-        }
-        cell.appendChild(ph);
-      }
-      const remove = el("button", "shoutbox__att-remove");
-      remove.type = "button";
-      remove.title = i18n("shoutbox.attach_remove");
-      remove.setAttribute("aria-label", i18n("shoutbox.attach_remove"));
-      remove.innerHTML = iconHTML("xmark");
-      remove.addEventListener("click", () => {
-        pending.splice(pending.indexOf(item), 1);
-        renderPreviews();
-        update();
-      });
-      cell.appendChild(remove);
-      attWrap.appendChild(cell);
-    });
+    renderPendingAttachments(attWrap, pending, update);
+    update();
   };
 
   const bar = el("div", "shoutbox__reply-bar");
   // popovers anchor to the dialog: anchored to the composer they would sit
   // inside the scrolling thread, which clips them when it is the shorter one
-  const icons = buildComposerToolbar(ta, dialog, {
-    pending,
-    onUpload: () => {
-      renderPreviews();
-      update();
-    },
-  });
-  bar.appendChild(icons);
+  bar.appendChild(
+    buildComposerToolbar(ta, frame, { pending, onUpload: renderPreviews })
+  );
 
-  // the publish arrow closes the toolbar row from the right (X-style); the
-  // old Cancel/Reply row is gone — the corner × dismisses
-  const publish = el("button", "shoutbox__reply-send");
+  // the publish arrow closes the toolbar row from the right (X-style)
+  const publish = el("button", "btn btn-flat no-text shoutbox__reply-send");
   publish.type = "button";
   publish.title = i18n("shoutbox.reply_send");
   publish.setAttribute("aria-label", i18n("shoutbox.reply_send"));
@@ -1731,36 +2049,23 @@ function openReplyModal(widget, m, opts = {}) {
 
   col.appendChild(bar);
   compose.appendChild(col);
-  main.appendChild(compose);
+  // the thread's second grid row, under both columns: the avatar lands on
+  // the rail's axis, and the rail (the parent's row) ends above the composer
   thread.appendChild(main);
-  dialog.appendChild(thread);
-  overlay.appendChild(dialog);
-  document.body.appendChild(overlay);
+  thread.appendChild(compose);
+  frame.appendChild(thread);
+  overlay.appendChild(frame);
+
+  // Esc, a tap on the dimmer and the corner × close; focus moves in, stays
+  // in, and comes back to the comment button that opened the dialog
+  const layer = openLayer(overlay, { label: replyingTo, initialFocus: ta });
+  closeBtn.addEventListener("click", () => layer.close());
 
   makeAutoGrow(ta);
-  const update = () => {
-    publish.disabled =
-      ta.value.trim().length === 0 && !pending.some((p) => p.status === "done");
-  };
-  update();
   ta.addEventListener("input", update);
 
-  overlay.addEventListener("click", (event) => {
-    if (event.target === overlay) {
-      close();
-    }
-  });
-  document.addEventListener("keydown", escHandler);
-
-  const submit = () => {
-    const attachMd = pending
-      .filter((p) => p.status === "done" && p.short_url)
-      .map(
-        (p) =>
-          `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`,
-      )
-      .join("");
-    const text = (ta.value.trim() + attachMd).trim();
+  const send = () => {
+    const text = (ta.value.trim() + attachmentMarkdown(pending)).trim();
     if (!text || publish.disabled) {
       return;
     }
@@ -1771,7 +2076,7 @@ function openReplyModal(widget, m, opts = {}) {
       data: { message: text, reply_to_id: m.id },
     })
       .then((payload) => {
-        close();
+        layer.close();
         // Discourse pattern: the creator's own client applies the new reply
         // from the POST response immediately; the MessageBus echo finds the
         // id already known and no-ops
@@ -1782,46 +2087,35 @@ function openReplyModal(widget, m, opts = {}) {
         publish.classList.remove("is-posting");
         // back to whatever the input allows
         update();
-        window.alert(
-          err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"),
-        );
+        reportError(err);
       });
   };
 
-  publish.addEventListener("click", submit);
+  publish.addEventListener("click", send);
   ta.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) {
+    // a # suggestion handled this Enter (it is picked, not posted)
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey || !event.shiftKey)
+    ) {
       event.preventDefault();
-      submit();
+      send();
     }
   });
-
-  ta.focus();
 }
 
 // ── lightbox ──────────────────────────────────────────────────────────────────
-// Full-page overlay for message images: current image centered, ‹ › album
-// navigation, Esc / overlay click closes. Self-contained on purpose — core's
-// lightbox binds to post content we don't render through.
+// Full-page viewer for message images: the current image centred on a dimmed
+// page, ‹ › album arrows, ← → to step, Esc / a tap on the dimmer / the × to
+// close. Self-contained on purpose — core's lightbox binds to post content
+// we don't render through.
 let lightbox = null;
 
 function closeLightbox() {
-  if (!lightbox) {
-    return;
-  }
-  lightbox.overlay.remove();
-  document.removeEventListener("keydown", lightbox.keyHandler);
-  lightbox = null;
-}
-
-function showLightboxImage() {
-  const { list, idx, img, counter, prev, next } = lightbox;
-  const item = list[idx];
-  img.src = item.src;
-  img.alt = item.alt || "";
-  counter.textContent = list.length > 1 ? `${idx + 1} / ${list.length}` : "";
-  prev.hidden = list.length < 2;
-  next.hidden = list.length < 2;
+  lightbox?.close();
 }
 
 function openLightbox(list, idx = 0) {
@@ -1829,51 +2123,54 @@ function openLightbox(list, idx = 0) {
   const overlay = el("div", "shoutbox__lightbox");
   const img = el("img", "shoutbox__lightbox-img");
   const counter = el("span", "shoutbox__lightbox-count");
-  const prev = el("button", "shoutbox__lightbox-nav shoutbox__lightbox-nav--prev");
-  prev.type = "button";
-  prev.textContent = "\u2039";
-  const next = el("button", "shoutbox__lightbox-nav shoutbox__lightbox-nav--next");
-  next.type = "button";
-  next.textContent = "\u203a";
-  const close = el("button", "shoutbox__lightbox-close");
-  close.type = "button";
-  close.title = i18n("shoutbox.cancel");
-  close.setAttribute("aria-label", i18n("shoutbox.cancel"));
-  close.innerHTML = iconHTML("xmark");
-
-  const state = { list, idx, overlay, img, counter, prev, next };
-  const step = (d) => {
-    state.idx = (state.idx + d + list.length) % list.length;
-    showLightboxImage();
-  };
-  prev.addEventListener("click", () => step(-1));
-  next.addEventListener("click", () => step(1));
-  close.addEventListener("click", closeLightbox);
-  overlay.addEventListener("click", (event) => {
-    if (event.target === overlay) {
-      closeLightbox();
-    }
-  });
-  const keyHandler = (event) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeLightbox();
-    } else if (event.key === "ArrowLeft" && list.length > 1) {
-      step(-1);
-    } else if (event.key === "ArrowRight" && list.length > 1) {
-      step(1);
-    }
-  };
-
   overlay.appendChild(img);
   overlay.appendChild(counter);
-  overlay.appendChild(prev);
-  overlay.appendChild(next);
-  overlay.appendChild(close);
-  document.body.appendChild(overlay);
-  document.addEventListener("keydown", keyHandler);
-  lightbox = state;
-  showLightboxImage();
+
+  const control = (cls, icon, labelKey) => {
+    const button = el("button", cls);
+    button.type = "button";
+    button.setAttribute("aria-label", i18n(labelKey));
+    button.innerHTML = iconHTML(icon);
+    overlay.appendChild(button);
+    return button;
+  };
+  const prev = control(
+    "shoutbox__lightbox-nav shoutbox__lightbox-nav--prev",
+    "chevron-left",
+    "shoutbox.lightbox_prev"
+  );
+  const next = control(
+    "shoutbox__lightbox-nav shoutbox__lightbox-nav--next",
+    "chevron-right",
+    "shoutbox.lightbox_next"
+  );
+  const close = control("shoutbox__lightbox-close", "xmark", "shoutbox.close");
+
+  const show = (i) => {
+    idx = (i + list.length) % list.length;
+    const item = list[idx];
+    img.src = item.src;
+    img.alt = item.alt || "";
+    counter.textContent = list.length > 1 ? `${idx + 1} / ${list.length}` : "";
+    prev.hidden = next.hidden = list.length < 2;
+  };
+  prev.addEventListener("click", () => show(idx - 1));
+  next.addEventListener("click", () => show(idx + 1));
+  close.addEventListener("click", () => lightbox?.close());
+
+  // the arrows step; Esc and Tab are the layer's own
+  lightbox = openLayer(overlay, {
+    label: i18n("shoutbox.open_image"),
+    initialFocus: list.length > 1 ? next : close,
+    onKey: (event) => {
+      if (list.length > 1 && event.key === "ArrowLeft") {
+        show(idx - 1);
+      } else if (list.length > 1 && event.key === "ArrowRight") {
+        show(idx + 1);
+      }
+    },
+  });
+  show(idx);
 }
 
 function scrollToTop(widget) {
@@ -1883,16 +2180,23 @@ function scrollToTop(widget) {
   });
 }
 
-// ── side column (page variant, memos-style cards) ────────────────────────────
+// ── side column (page variant) ───────────────────────────────────────────────
 // Follow / Following toggle for the suggested-members card (discourse-follow
-// plugin: PUT/DELETE /follow/:username). Optimistic flip, rollback on error.
+// plugin: PUT/DELETE /follow/:username). The state flips only once the server
+// answered, so a failed request leaves it as it was.
 function buildFollowButton(user) {
-  const btn = el("button", "shoutbox-side__follow");
+  const btn = el("button", "shoutbox-side__follow btn btn-primary");
   btn.type = "button";
   const render = () => {
     const following = followState.get(user.username) === true;
-    btn.textContent = i18n(following ? "shoutbox.following" : "shoutbox.follow");
+    btn.textContent = i18n(
+      following ? "shoutbox.following" : "shoutbox.follow"
+    );
+    // primary (solid) while not following, default (outlined) once followed
+    btn.classList.toggle("btn-primary", !following);
+    btn.classList.toggle("btn-default", following);
     btn.classList.toggle("is-following", following);
+    btn.setAttribute("aria-pressed", String(following));
     btn.disabled = followBusy.has(user.username);
   };
   render();
@@ -1913,11 +2217,7 @@ function buildFollowButton(user) {
       .then(() => {
         followState.set(user.username, next);
       })
-      .catch((err) => {
-        window.alert(
-          err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.follow_failed"),
-        );
-      })
+      .catch((err) => reportError(err, "shoutbox.follow_failed"))
       .finally(() => {
         followBusy.delete(user.username);
         widgets.forEach(renderSide);
@@ -1926,30 +2226,39 @@ function buildFollowButton(user) {
   return btn;
 }
 
-// Renders the X-style pending-image grid (shared by the composer, the reply
-// modal, the in-place editor and the detail-page composer). `onChange` fires
-// whenever the list changes so the host can update its send-button state.
+// Renders the X-style pending-image grid, shared by every compose surface
+// (the composer, the reply dialog, the in-place editor and the detail page's
+// composer). `list` is edited in place; `onChange` fires whenever it changed
+// so the host can update its send-button state.
 function renderPendingAttachments(wrap, list, onChange) {
   wrap.replaceChildren();
   wrap.hidden = list.length === 0;
   wrap.dataset.count = String(list.length);
   list.forEach((item) => {
     const cell = el("div", "shoutbox__att-preview");
-    cell.title = item.status === "done" ? item.name : "";
-    if (item.status === "done" && item.short_url) {
+    const done = item.status === "done" && item.short_url;
+    cell.title =
+      item.status === "done"
+        ? `${item.name}${item.meta ? ` — ${item.meta}` : ""}`
+        : "";
+
+    if (done) {
       const img = el("img", "shoutbox__att-img");
       img.src = imageSrcFor(item.short_url);
       img.alt = item.name;
       cell.appendChild(img);
     } else {
+      // uploading: core's spinner; failed: the error line
       const ph = el("span", "shoutbox__att-ph");
-      ph.textContent =
-        item.status === "failed" ? i18n("shoutbox.upload_failed") : "\u00b7\u00b7\u00b7";
       if (item.status === "failed") {
         ph.classList.add("shoutbox__att-ph--error");
+        ph.textContent = i18n("shoutbox.upload_failed");
+      } else {
+        ph.appendChild(el("div", "spinner"));
       }
       cell.appendChild(ph);
     }
+
     const remove = el("button", "shoutbox__att-remove");
     remove.type = "button";
     remove.title = i18n("shoutbox.attach_remove");
@@ -1961,20 +2270,33 @@ function renderPendingAttachments(wrap, list, onChange) {
       onChange?.();
     });
     cell.appendChild(remove);
-    // done previews open the lightbox (album = all finished uploads here)
-    if (item.status === "done" && item.short_url) {
+
+    // a finished upload opens the lightbox (album = all finished uploads
+    // here) — by click or from the keyboard
+    if (done) {
       cell.classList.add("is-viewable");
-      cell.addEventListener("click", (event) => {
-        if (event.target.closest(".shoutbox__att-remove")) {
-          return;
-        }
-        const done = list.filter((p) => p.status === "done" && p.short_url);
+      cell.setAttribute("role", "button");
+      cell.tabIndex = 0;
+      const open = () => {
+        const finished = list.filter((p) => p.status === "done" && p.short_url);
         openLightbox(
-          done.map((p) => ({ src: imageSrcFor(p.short_url), alt: p.name })),
-          Math.max(0, done.indexOf(item)),
+          finished.map((p) => ({ src: imageSrcFor(p.short_url), alt: p.name })),
+          Math.max(0, finished.indexOf(item))
         );
+      };
+      cell.addEventListener("click", (event) => {
+        if (!event.target.closest(".shoutbox__att-remove")) {
+          open();
+        }
+      });
+      cell.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          open();
+        }
       });
     }
+
     wrap.appendChild(cell);
   });
 }
@@ -1998,12 +2320,25 @@ function makeAutoGrow(ta) {
   return grow;
 }
 
-// The full composer toolbar — bold / italic / heading / list / tag / image /
-// emoji — shared by every compose surface. Uploads land in `pending` (the
-// caller renders previews via renderPendingAttachments); `onUpload` fires
-// whenever that list changes. Popovers anchor to `host` (position:relative).
+// The full composer toolbar — image / emoji / bold / italic / heading / list
+// / tag — shared by every compose surface. Each button is a core .btn icon
+// button, so the theme styles its hover, focus ring and press. Uploads land
+// in `pending` (the caller renders previews via renderPendingAttachments);
+// `onUpload` fires whenever that list changes. Popovers anchor to `host`
+// (position: relative).
 function buildComposerToolbar(ta, host, { pending, onUpload }) {
   const icons = el("div", "shoutbox__reply-icons");
+
+  const toolButton = (icon, labelKey, onClick) => {
+    const button = el("button", "btn btn-flat no-text shoutbox__composer-btn");
+    button.type = "button";
+    button.title = i18n(labelKey);
+    button.setAttribute("aria-label", i18n(labelKey));
+    button.innerHTML = iconHTML(icon);
+    button.addEventListener("click", onClick);
+    icons.appendChild(button);
+    return button;
+  };
 
   // image upload — Discourse's own Upload pipeline, 4 per message
   const fileInput = el("input", "shoutbox__file-input");
@@ -2011,15 +2346,12 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
   fileInput.accept = "image/*";
   fileInput.multiple = true;
   fileInput.hidden = true;
+  fileInput.tabIndex = -1;
   icons.appendChild(fileInput);
 
-  const imageBtn = el("button", "shoutbox__composer-btn");
-  imageBtn.type = "button";
-  imageBtn.title = i18n("shoutbox.image");
-  imageBtn.setAttribute("aria-label", i18n("shoutbox.image"));
-  imageBtn.innerHTML = iconHTML("far-image");
-  imageBtn.addEventListener("click", () => fileInput.click());
-  icons.appendChild(imageBtn);
+  const imageBtn = toolButton("far-image", "shoutbox.image", () =>
+    fileInput.click()
+  );
 
   fileInput.addEventListener("change", () => {
     const files = [...(fileInput.files || [])];
@@ -2071,72 +2403,142 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
     });
   });
 
-  // emoji popover — shared map, inserted at the cursor
-  const emojiBtn = el("button", "shoutbox__composer-btn");
-  emojiBtn.type = "button";
-  emojiBtn.title = i18n("shoutbox.emoji_picker");
-  emojiBtn.setAttribute("aria-label", i18n("shoutbox.emoji_picker"));
-  emojiBtn.innerHTML = iconHTML("face-smile");
-  icons.appendChild(emojiBtn);
-
+  // emoji popover — the shared map, inserted at the cursor as :code: — a
+  // dialog of its own: focus moves in, the arrows walk the grid, and the
+  // options stay out of the Tab order (there are ~1900 of them)
   const emojiPop = el("div", "shoutbox__reply-emoji");
   emojiPop.hidden = true;
+  emojiPop.setAttribute("role", "dialog");
+  emojiPop.setAttribute("aria-label", i18n("shoutbox.emoji_picker"));
   host.appendChild(emojiPop);
 
-  emojiBtn.addEventListener("click", () => {
-    emojiPop.hidden = !emojiPop.hidden;
-    if (emojiPop.hidden) {
+  // anything else closes it: a click outside, Esc (focus back on the button)
+  const hideEmoji = (refocus) => {
+    emojiPop.hidden = true;
+    emojiBtn.setAttribute("aria-expanded", "false");
+    document.removeEventListener("click", onOutsideEmoji, true);
+    document.removeEventListener("keydown", onEmojiKey, true);
+    if (refocus) {
+      emojiBtn.focus();
+    }
+  };
+  const onOutsideEmoji = (event) => {
+    if (
+      !emojiPop.isConnected ||
+      (!emojiPop.contains(event.target) && !emojiBtn.contains(event.target))
+    ) {
+      hideEmoji();
+    }
+  };
+  const onEmojiKey = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      hideEmoji(true);
+    }
+  };
+  emojiPop.addEventListener("keydown", (event) => {
+    const options = [...emojiPop.children];
+    const at = options.indexOf(document.activeElement);
+    const cols =
+      getComputedStyle(emojiPop).gridTemplateColumns.split(" ").length;
+    const moves = {
+      ArrowLeft: -1,
+      ArrowRight: 1,
+      ArrowUp: -cols,
+      ArrowDown: cols,
+    };
+    if (event.key in moves) {
+      event.preventDefault();
+      options[at + moves[event.key]]?.focus();
+    } else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      options[event.key === "Home" ? 0 : options.length - 1].focus();
+    } else if (event.key === "Tab") {
+      // focus is moving on — the picker goes with it
+      hideEmoji();
+    }
+  });
+
+  const emojiBtn = toolButton("face-smile", "shoutbox.emoji_picker", () => {
+    if (!emojiPop.hidden) {
+      hideEmoji();
       return;
     }
+    emojiPop.hidden = false;
+    emojiBtn.setAttribute("aria-expanded", "true");
+    // armed once the opening click has finished propagating
+    setTimeout(() => {
+      if (emojiPop.hidden) {
+        return;
+      }
+      document.addEventListener("click", onOutsideEmoji, true);
+      document.addEventListener("keydown", onEmojiKey, true);
+      emojiPop.firstElementChild?.focus();
+    }, 0);
     if (emojiPop.children.length === 0) {
       loadEmojis().then((map) => {
         if (map.size === 0) {
           emojiBtn.hidden = true;
-          emojiPop.hidden = true;
+          hideEmoji();
           return;
         }
         map.forEach((url, name) => {
-          const img = el("img", "shoutbox__emoji-option");
+          const option = el(
+            "button",
+            "btn btn-flat no-text shoutbox__emoji-option"
+          );
+          option.type = "button";
+          option.tabIndex = -1;
+          option.setAttribute("aria-label", `:${name}:`);
+          const img = el("img");
           img.src = url;
           img.alt = `:${name}:`;
           img.title = `:${name}:`;
           img.loading = "lazy";
-          img.addEventListener("click", () => {
+          option.appendChild(img);
+          option.addEventListener("click", () => {
             insertAtCursor(ta, `:${name}:`);
-            emojiPop.hidden = true;
+            hideEmoji();
             ta.dispatchEvent(new Event("input", { bubbles: true }));
           });
-          emojiPop.appendChild(img);
+          emojiPop.appendChild(option);
         });
+        // the list landed after the picker opened
+        if (!emojiPop.hidden && !emojiPop.contains(document.activeElement)) {
+          emojiPop.firstElementChild?.focus();
+        }
       });
     }
   });
+  emojiBtn.setAttribute("aria-expanded", "false");
 
-  // markdown formats — inline again; the icon strip scrolls on narrow
-  // screens (the actions stay pinned)
-  const fmtBtn = (icon, key, fn) => {
-    const b = el("button", "shoutbox__composer-btn");
-    b.type = "button";
-    b.title = i18n(key);
-    b.setAttribute("aria-label", i18n(key));
-    b.innerHTML = iconHTML(icon);
-    b.addEventListener("click", () => fn(ta));
-    return b;
-  };
-  icons.appendChild(fmtBtn("bold", "shoutbox.bold", (x) => wrapSelection(x, "**")));
-  icons.appendChild(fmtBtn("italic", "shoutbox.italic", (x) => wrapSelection(x, "*")));
-  icons.appendChild(fmtBtn("heading", "shoutbox.heading", (x) => prefixLine(x, "## ")));
-  icons.appendChild(fmtBtn("list-ul", "shoutbox.list", (x) => prefixLine(x, "- ")));
+  // markdown formats
+  icons.appendChild(
+    toolButton("bold", "shoutbox.bold", () => wrapSelection(ta, "**"))
+  );
+  icons.appendChild(
+    toolButton("italic", "shoutbox.italic", () => wrapSelection(ta, "*"))
+  );
+  icons.appendChild(
+    toolButton("heading", "shoutbox.heading", () => prefixLine(ta, "## "))
+  );
+  icons.appendChild(
+    toolButton("list-ul", "shoutbox.list", () => prefixLine(ta, "- "))
+  );
   icons.appendChild(buildTagButton(ta, host));
 
   return icons;
 }
 
 // # tag button: inserts "#" at the cursor and suggests existing tags (tags
-// are #word tokens in the message text itself; list comes from the cached
+// are #word tokens in the message text itself; the list comes from the cached
 // /shoutbox/tags.json the sidebar also uses)
 function buildTagButton(ta, host) {
-  const btn = el("button", "shoutbox__composer-btn shoutbox__tag-btn");
+  const btn = el(
+    "button",
+    "btn btn-flat no-text shoutbox__composer-btn shoutbox__tag-btn"
+  );
   btn.type = "button";
   btn.title = i18n("shoutbox.tag");
   btn.setAttribute("aria-label", i18n("shoutbox.tag"));
@@ -2146,11 +2548,33 @@ function buildTagButton(ta, host) {
   pop.hidden = true;
   host.appendChild(pop);
 
+  // Walked the way the @-mention list is: ↑ / ↓ move a highlight over the
+  // rows, Enter picks it, and the focus never leaves the text.
+  let active = -1;
+  const rows = () => [...pop.children];
+  const highlight = () =>
+    rows().forEach((row, i) => row.classList.toggle("is-active", i === active));
   const hide = () => {
     pop.hidden = true;
+    active = -1;
+    btn.setAttribute("aria-expanded", "false");
+  };
+  const pick = (name) => {
+    const pos = ta.selectionStart ?? ta.value.length;
+    const before = ta.value
+      .slice(0, pos)
+      .replace(/#[a-zA-Z0-9_-]*$/, `#${name} `);
+    ta.value = before + ta.value.slice(pos);
+    ta.setSelectionRange(before.length, before.length);
+    ta.focus();
+    hide();
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
   };
   const show = (query) => {
     loadTagList().then((tags) => {
+      if (!pop.isConnected) {
+        return;
+      }
       const q = query.toLowerCase();
       const matches = tags
         .filter((tg) => !q || tg.name.toLowerCase().startsWith(q))
@@ -2163,23 +2587,16 @@ function buildTagButton(ta, host) {
       matches.forEach(({ name, count }) => {
         const row = el("button", "shoutbox__tag-option");
         row.type = "button";
+        row.tabIndex = -1;
         row.textContent = `#${name}`;
         row.appendChild(el("span", "shoutbox__tag-count", String(count)));
-        row.addEventListener("click", () => {
-          const pos = ta.selectionStart ?? ta.value.length;
-          const before = ta.value.slice(0, pos).replace(
-            /#[a-zA-Z0-9_-]*$/,
-            `#${name} `,
-          );
-          ta.value = before + ta.value.slice(pos);
-          ta.setSelectionRange(before.length, before.length);
-          ta.focus();
-          hide();
-          ta.dispatchEvent(new Event("input", { bubbles: true }));
-        });
+        row.addEventListener("click", () => pick(name));
         pop.appendChild(row);
       });
+      active = 0;
+      highlight();
       pop.hidden = false;
+      btn.setAttribute("aria-expanded", "true");
     });
   };
   const refresh = () => {
@@ -2203,7 +2620,23 @@ function buildTagButton(ta, host) {
   });
   ta.addEventListener("input", refresh);
   ta.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
+    if (pop.hidden) {
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const count = rows().length;
+      if (count) {
+        active = (active + (event.key === "ArrowDown" ? 1 : count - 1)) % count;
+        highlight();
+      }
+    } else if (event.key === "Enter") {
+      // the suggestion is picked instead of posting; Tab moves the focus on
+      // as usual, exactly as with the @-mention list
+      event.preventDefault();
+      rows()[active]?.click();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
       hide();
     }
   });
@@ -2240,6 +2673,7 @@ function renderSide(widget) {
     const input = el("input", "shoutbox-side__search-input");
     input.type = "search";
     input.placeholder = i18n("shoutbox.side_search");
+    input.setAttribute("aria-label", i18n("shoutbox.side_search"));
     input.addEventListener("input", () => {
       searchQuery = input.value;
       widgets.forEach(applySearchFilter);
@@ -2262,27 +2696,36 @@ function renderSide(widget) {
     .filter((m) => !m.reply_to_id)
     .sort((a, b) => b.id - a.id);
   const whatsNew = el("div", "shoutbox-side__card");
-  whatsNew.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.side_whats_new")));
+  whatsNew.appendChild(
+    el("div", "shoutbox-side__title", i18n("shoutbox.side_whats_new"))
+  );
   const shown = latest.slice(0, whatsNewExpanded ? 20 : 5);
   if (shown.length === 0) {
-    whatsNew.appendChild(el("div", "shoutbox-side__text", i18n("shoutbox.empty")));
+    whatsNew.appendChild(
+      el("div", "shoutbox-side__text", i18n("shoutbox.empty"))
+    );
   } else {
     shown.forEach((m) => {
+      // one <button> holding <span>s (laid out as blocks by the stylesheet):
+      // a button may not contain divs
       const row = el("button", "shoutbox-side__excerpt-row");
       row.type = "button";
-      const main = el("div", "shoutbox-side__excerpt-main");
+      const main = el("span", "shoutbox-side__excerpt-main");
       main.appendChild(
         el(
-          "div",
+          "span",
           "shoutbox-side__excerpt-meta",
-          i18n("shoutbox.side_from", { username: m.user?.username || "?" }),
-        ),
+          i18n("shoutbox.side_from", { username: m.user?.username || "?" })
+        )
       );
-      const excerpt = el("div", "shoutbox-side__excerpt");
-      appendExcerptContent(excerpt, excerptFor(m) || i18n("shoutbox.side_photo"));
+      const excerpt = el("span", "shoutbox-side__excerpt");
+      appendExcerptContent(
+        excerpt,
+        excerptFor(m) || i18n("shoutbox.side_photo")
+      );
       main.appendChild(excerpt);
       row.appendChild(main);
-      // trailing ⁝ appears on hover (memos-style)
+      // trailing ⁝ appears on hover
       const dots = el("span", "shoutbox-side__excerpt-dots");
       dots.innerHTML = iconHTML("ellipsis-vertical");
       row.appendChild(dots);
@@ -2293,8 +2736,9 @@ function renderSide(widget) {
       const more = el("button", "shoutbox-side__more");
       more.type = "button";
       more.textContent = i18n(
-        whatsNewExpanded ? "shoutbox.side_show_less" : "shoutbox.side_show_more",
+        whatsNewExpanded ? "shoutbox.side_show_less" : "shoutbox.side_show_more"
       );
+      more.setAttribute("aria-expanded", String(whatsNewExpanded));
       more.addEventListener("click", () => {
         whatsNewExpanded = !whatsNewExpanded;
         widgets.forEach(renderSide);
@@ -2305,13 +2749,15 @@ function renderSide(widget) {
 
   // suggested members: most active authors the viewer isn't
   const suggested = el("div", "shoutbox-side__card");
-  suggested.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.side_suggested")));
+  suggested.appendChild(
+    el("div", "shoutbox-side__title", i18n("shoutbox.side_suggested"))
+  );
   const recs = ranked
     .filter((e) => e.user?.username && e.user.username !== viewer?.username)
     .slice(0, 5);
   if (recs.length === 0) {
     suggested.appendChild(
-      el("div", "shoutbox-side__text", i18n("shoutbox.side_suggested_empty")),
+      el("div", "shoutbox-side__text", i18n("shoutbox.side_suggested_empty"))
     );
   } else {
     recs.forEach(({ user }) => {
@@ -2323,7 +2769,10 @@ function renderSide(widget) {
         img.loading = "lazy";
         rowEl.appendChild(img);
       }
-      const a = makeLink(`/u/${esc(user?.username).toLowerCase()}`, "shoutbox-side__name");
+      const a = makeLink(
+        `/u/${esc(user?.username).toLowerCase()}`,
+        "shoutbox-side__name"
+      );
       a.textContent = esc(user?.username);
       rowEl.appendChild(a);
       rowEl.appendChild(buildFollowButton(user));
@@ -2332,11 +2781,16 @@ function renderSide(widget) {
     // one batched state fetch per session (user-cards carries is_followed)
     if (viewer?.signed_in && !followStateLoaded) {
       followStateLoaded = true;
-      const ids = recs.map((r) => r.user?.id).filter(Boolean).join(",");
+      const ids = recs
+        .map((r) => r.user?.id)
+        .filter(Boolean)
+        .join(",");
       if (ids) {
         ajax(`/user-cards.json?user_ids=${ids}`)
           .then((d) => {
-            (d.users || []).forEach((u) => followState.set(u.username, !!u.is_followed));
+            (d.users || []).forEach((u) =>
+              followState.set(u.username, !!u.is_followed)
+            );
             widgets.forEach(renderSide);
           })
           .catch(() => {});
@@ -2348,9 +2802,13 @@ function renderSide(widget) {
   }
 
   const active = el("div", "shoutbox-side__card");
-  active.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.side_active")));
+  active.appendChild(
+    el("div", "shoutbox-side__title", i18n("shoutbox.side_active"))
+  );
   if (top.length === 0) {
-    active.appendChild(el("div", "shoutbox-side__text", i18n("shoutbox.empty")));
+    active.appendChild(
+      el("div", "shoutbox-side__text", i18n("shoutbox.empty"))
+    );
   } else {
     top.forEach(({ user, count }) => {
       const rowEl = el("div", "shoutbox-side__row");
@@ -2361,11 +2819,18 @@ function renderSide(widget) {
         img.loading = "lazy";
         rowEl.appendChild(img);
       }
-      const a = makeLink(`/u/${esc(user?.username).toLowerCase()}`, "shoutbox-side__name");
+      const a = makeLink(
+        `/u/${esc(user?.username).toLowerCase()}`,
+        "shoutbox-side__name"
+      );
       a.textContent = esc(user?.username);
       rowEl.appendChild(a);
       rowEl.appendChild(
-        el("span", "shoutbox-side__count", i18n("shoutbox.side_count", { n: count })),
+        el(
+          "span",
+          "shoutbox-side__count",
+          i18n("shoutbox.side_count", { n: count })
+        )
       );
       active.appendChild(rowEl);
     });
@@ -2374,7 +2839,11 @@ function renderSide(widget) {
   const about = el("div", "shoutbox-side__card");
   about.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.title")));
   about.appendChild(
-    el("p", "shoutbox-side__text", i18n("shoutbox.side_about", { n: messages.size })),
+    el(
+      "p",
+      "shoutbox-side__text",
+      i18n("shoutbox.side_about", { n: messages.size })
+    )
   );
 
   const cards = [
@@ -2389,10 +2858,11 @@ function renderSide(widget) {
   side.replaceChildren(...cards);
 }
 
-// One-line plain-text excerpt for the sidebar "What's new" rows.
+// One-line plain-text excerpt for the sidebar "What's new" rows. Images drop
+// out of the text (a photo-only message shows the "[photo]" label instead).
 function excerptFor(m) {
   return (m.message || "")
-    .replace(/!\[[^\]\n]*\]\([^)\s]+[^)]*\)/g, "📷")
+    .replace(/!\[[^\]\n]*\]\([^)\s]+[^)]*\)/g, "")
     .replace(/^#{1,3}\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
     .replace(/\*([^*\n]+)\*/g, "$1")
@@ -2434,7 +2904,7 @@ function jumpToMessage(widget, id) {
     DiscourseURL.routeTo(`/shoutbox/m/${id}`);
     return;
   }
-  row.scrollIntoView({ block: "center" });
+  row.scrollIntoView({ block: "center", behavior: scrollBehavior() });
   row.classList.remove("shoutbox__item--new");
   void row.offsetWidth; // restart the animation
   row.classList.add("shoutbox__item--new");
@@ -2515,7 +2985,9 @@ function fillTagsCard(widget) {
 
 function showEmptyStateIfNeeded(widget) {
   if (widget.els.list.children.length === 0) {
-    widget.els.list.appendChild(el("li", "shoutbox__msg", i18n("shoutbox.empty")));
+    widget.els.list.appendChild(
+      el("li", "shoutbox__msg", i18n("shoutbox.empty"))
+    );
   }
 }
 
@@ -2523,12 +2995,18 @@ function hideEmptyState(widget) {
   widget.els.list.querySelector(".shoutbox__msg")?.remove();
 }
 
+// a message is sendable with text, or with at least one finished upload
+const canSend = (text, pending) =>
+  text.trim().length > 0 || pending.some((p) => p.status === "done");
+
 function renderFoot(widget) {
   const foot = widget.els.foot;
 
   // Rebuilding the composer on every poll would wipe drafts mid-typing — only
   // rebuild when the viewer's capabilities actually change.
-  const sig = viewer ? `${viewer.signed_in}|${viewer.can_post}|${viewer.max_length}` : "";
+  const sig = viewer
+    ? `${viewer.signed_in}|${viewer.can_post}|${viewer.max_length}`
+    : "";
   if (widget.els.footSig === sig) {
     return;
   }
@@ -2543,7 +3021,9 @@ function renderFoot(widget) {
     return;
   }
   if (viewer && !viewer.can_post) {
-    foot.appendChild(el("div", "shoutbox__login", i18n("shoutbox.not_allowed")));
+    foot.appendChild(
+      el("div", "shoutbox__login", i18n("shoutbox.not_allowed"))
+    );
     return;
   }
 
@@ -2564,42 +3044,40 @@ function renderFoot(widget) {
   ta.rows = 1;
   ta.maxLength = viewer?.max_length || 200;
   ta.placeholder = i18n("shoutbox.placeholder");
+  ta.setAttribute("aria-label", i18n("shoutbox.placeholder"));
   widget.els.composer = ta;
   col.appendChild(ta);
   makeAutoGrow(ta);
 
-  // memos-style attachments strip between the textarea and the tool bar;
-  // pending survives composer rebuilds (capability-gated)
-  widget.els.pending = widget.els.pending || [];
+  // pending uploads sit between the textarea and the toolbar, and survive
+  // composer rebuilds (capability-gated). Edited in place always: the
+  // toolbar holds this very array.
+  widget.els.pending ||= [];
   const attWrap = el("div", "shoutbox__attachments");
   attWrap.hidden = true;
   widget.els.attWrap = attWrap;
   col.appendChild(attWrap);
 
-  const icons = buildComposerToolbar(ta, col, {
-    pending: widget.els.pending,
-    onUpload: () => {
-      renderAttachments(widget);
-      updateCount();
-    },
-  });
-  bar.appendChild(icons);
-
   const actions = el("div", "shoutbox__composer-actions");
-  const updateCount = () => {
-    // pending attachments make Post available with an otherwise-empty text
-    send.disabled =
-      ta.value.trim().length === 0 &&
-      !widget.els.pending.some((p) => p.status === "done");
-  };
-  
 
-  const send = el("button", "shoutbox__send");
+  const send = el("button", "btn btn-primary shoutbox__send");
   send.type = "button";
   send.textContent = i18n("shoutbox.publish");
   send.disabled = true;
   widget.els.sendBtn = send;
   actions.appendChild(send);
+
+  // pending attachments make Post available with an otherwise-empty text
+  const updateCount = () => {
+    send.disabled = !canSend(ta.value, widget.els.pending);
+  };
+
+  bar.appendChild(
+    buildComposerToolbar(ta, col, {
+      pending: widget.els.pending,
+      onUpload: () => renderAttachments(widget, updateCount),
+    })
+  );
   bar.appendChild(actions);
 
   col.appendChild(bar);
@@ -2617,7 +3095,9 @@ function renderFoot(widget) {
     mentionIndex = -1;
   };
   const highlightMention = () => {
-    mentionItems.forEach((item, i) => item.classList.toggle("is-active", i === mentionIndex));
+    mentionItems.forEach((item, i) =>
+      item.classList.toggle("is-active", i === mentionIndex)
+    );
   };
 
   const applyMention = () => {
@@ -2627,7 +3107,9 @@ function renderFoot(widget) {
     }
     const username = item.dataset.username;
     const pos = ta.selectionStart ?? ta.value.length;
-    const before = ta.value.slice(0, pos).replace(/@[a-zA-Z0-9_.-]*$/, `@${username} `);
+    const before = ta.value
+      .slice(0, pos)
+      .replace(/@[a-zA-Z0-9_.-]*$/, `@${username} `);
     ta.value = before + ta.value.slice(pos);
     closeMention();
     ta.focus();
@@ -2641,7 +3123,9 @@ function renderFoot(widget) {
       return;
     }
     const seq = ++mentionSeq;
-    ajax(`/u/search/users.json?term=${encodeURIComponent(term)}&include_groups=false`)
+    ajax(
+      `/u/search/users.json?term=${encodeURIComponent(term)}&include_groups=false`
+    )
       .then((data) => {
         if (seq !== mentionSeq || widget.destroyed) {
           return;
@@ -2650,6 +3134,7 @@ function renderFoot(widget) {
         mentionItems = (data.users || []).slice(0, 6).map((user) => {
           const item = el("button", "shoutbox__mention-option");
           item.type = "button";
+          item.tabIndex = -1; // walked with ↑ / ↓ from the text
           item.dataset.username = user.username;
 
           const img = el("img");
@@ -2682,12 +3167,17 @@ function renderFoot(widget) {
   ta.addEventListener("click", closeMention);
   ta.addEventListener("blur", () => setTimeout(closeMention, 150));
   ta.addEventListener("keydown", (event) => {
+    // a # suggestion handled this Enter (it is picked, not posted)
+    if (event.defaultPrevented) {
+      return;
+    }
     if (!mentionPop.hidden) {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         if (mentionItems.length) {
           mentionIndex =
-            (mentionIndex + (event.key === "ArrowDown" ? 1 : mentionItems.length - 1)) %
+            (mentionIndex +
+              (event.key === "ArrowDown" ? 1 : mentionItems.length - 1)) %
             mentionItems.length;
           highlightMention();
         }
@@ -2705,7 +3195,10 @@ function renderFoot(widget) {
       }
     }
 
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) {
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey || !event.shiftKey)
+    ) {
       event.preventDefault();
       submit(widget);
     } else if (event.key === "Escape") {
@@ -2719,130 +3212,62 @@ function renderFoot(widget) {
 function submit(widget) {
   const ta = widget.els.composer;
   const send = widget.els.sendBtn;
-  // attachments (memos-style) join the message as image markdown lines
-  const attachMd = (widget.els.pending || [])
-    .filter((p) => p.status === "done" && p.short_url)
-    .map((p) => `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`)
-    .join("");
-  const text = (ta.value.trim() + attachMd).trim();
+  const pending = widget.els.pending;
+  // attachments join the message as image markdown lines
+  const text = (ta.value.trim() + attachmentMarkdown(pending)).trim();
   if (!text || send.disabled) {
     return;
   }
-  send.disabled = true;
-  send.textContent = i18n("shoutbox.posting");
+  setBusy(send, true, i18n("shoutbox.posting"));
 
-  const req = ajax("/shoutbox/messages.json", { type: "POST", data: { message: text } });
-
-  req.then((payload) => {
+  ajax("/shoutbox/messages.json", { type: "POST", data: { message: text } })
+    .then((payload) => {
       ta.value = "";
       ta.dispatchEvent(new Event("input"));
-      widget.els.pending = [];
-      renderAttachments(widget);
+      // emptied in place — the toolbar holds this array
+      pending.length = 0;
+      renderAttachments(widget, () => {
+        send.disabled = !canSend(ta.value, pending);
+      });
       if (payload?.message) {
         const m = payload.message;
         const isNew = !messages.has(m.id);
         messages.set(m.id, m);
         if (isNew) {
           lastSeenId = Math.max(lastSeenId, m.id);
-          widgets.forEach((w) => w.appendRow(m, { isNew: true, forceScroll: true }));
+          widgets.forEach((w) =>
+            w.appendRow(m, { isNew: true, forceScroll: true })
+          );
         } else {
           widgets.forEach((w) => w.updateRow(m));
         }
       }
     })
     .catch((err) => {
-      const msg =
-        err?.jqXHR?.responseJSON?.errors?.[0] ||
-        (err?.jqXHR?.status === 429 ? i18n("shoutbox.rate_limited") : i18n("shoutbox.send_failed"));
-      window.alert(msg);
+      reportError(err);
     })
     .finally(() => {
-      send.textContent = i18n("shoutbox.publish");
-      const visible = ta.value.replace(IMAGE_MD_RE_G, "");
-      send.disabled =
-        visible.trim().length === 0 &&
-        !(widget.els.pending || []).some((p) => p.status === "done");
+      setBusy(send, false);
+      send.disabled = !canSend(ta.value, pending);
       ta.focus();
     });
 }
 
-function buildPopovers(widget) {
+// The @-mention autocomplete's anchor: a zero-height wrap right under the
+// composer, so the list opens from the composer's bottom edge.
+function buildPopovers() {
   const wrap = el("div", "shoutbox__popovers");
-  const emojiPop = el("div", "shoutbox__emoji-pop");
-  emojiPop.hidden = true;
   const mentionPop = el("div", "shoutbox__mention-pop");
   mentionPop.hidden = true;
-  const composePop = el("div", "shoutbox__compose-pop");
-  composePop.hidden = true;
-  widget.els.composePop = composePop;
-  wrap.appendChild(emojiPop);
   wrap.appendChild(mentionPop);
-  wrap.appendChild(composePop);
-
-  widget.mountEl.addEventListener("click", (event) => {
-    if (
-      !emojiPop.hidden &&
-      !event.target.closest(".shoutbox__emoji-pop") &&
-      !event.target.closest(".shoutbox__emoji-btn")
-    ) {
-      emojiPop.hidden = true;
-    }
-    if (
-      !composePop.hidden &&
-      !event.target.closest(".shoutbox__compose-pop") &&
-      !event.target.closest(".shoutbox__compose-toggle")
-    ) {
-      composePop.hidden = true;
-    }
-  });
-
   return wrap;
 }
 
 // ── per-message detail page (/shoutbox/m/:id) ────────────────────────────────
-// Memos-style: back link, the message card, then its comments with a compose
-// box. Standalone from the feed widgets — data comes from the show endpoint.
-
-function buildDetailReply(m, onReply) {
-  const row = el("div", "shoutbox__detail-reply");
-  if (m.user?.avatar_template) {
-    const img = el("img", "shoutbox__detail-reply-avatar");
-    img.src = m.user.avatar_template.replace("{size}", "48");
-    img.alt = "";
-    img.loading = "lazy";
-    if (m.user?.username) img.setAttribute("data-user-card", m.user.username);
-    row.appendChild(img);
-  }
-  const main = el("div", "shoutbox__detail-reply-main");
-  const meta = el("div", "shoutbox__detail-reply-meta");
-  const a = makeLink(userHref(m), "shoutbox__detail-reply-name");
-  a.textContent = m.user?.name || m.user?.username || "?";
-  meta.appendChild(a);
-  meta.appendChild(el("span", "shoutbox__detail-reply-handle", `@${m.user?.username || "?"}`));
-  const date = new Date(m.created_at);
-  if (!isNaN(date.getTime())) {
-    const time = el("span", "shoutbox__detail-reply-time");
-    time.textContent = relativeAge(date, { format: "tiny" });
-    time.title = date.toLocaleString();
-    meta.appendChild(time);
-  }
-  // reply to THIS comment — opens the same modal with the comment as target
-  if (onReply && viewer?.signed_in) {
-    const btn = el("button", "shoutbox__detail-reply-btn");
-    btn.type = "button";
-    btn.title = i18n("shoutbox.reply_send");
-    btn.setAttribute("aria-label", i18n("shoutbox.reply_send"));
-    btn.innerHTML = iconHTML("far-comment");
-    btn.addEventListener("click", () => onReply(m));
-    meta.appendChild(btn);
-  }
-  main.appendChild(meta);
-  const text = el("div", "shoutbox__detail-reply-text");
-  renderRichText(text, m.message || "", m.media);
-  main.appendChild(text);
-  row.appendChild(main);
-  return row;
-}
+// X post-detail layout: back link + heading, the message itself, a compose
+// row, then the conversation. Standalone from the feed widgets — data comes
+// from the show endpoint — but registered in the shared widget set, so live
+// events reach it.
 
 export function mountShoutboxDetail(rootEl, { id }) {
   const state = { destroyed: false };
@@ -2872,7 +3297,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
   };
   const tagsCard = el("div", "shoutbox-side__card shoutbox-side__card--tags");
   tagsCard.hidden = true;
-  tagsCard.appendChild(el("div", "shoutbox-side__title", i18n("shoutbox.side_tags")));
+  tagsCard.appendChild(
+    el("div", "shoutbox-side__title", i18n("shoutbox.side_tags"))
+  );
   sideWidget.els.tagsList = el("div", "shoutbox-side__tag-list");
   tagsCard.appendChild(sideWidget.els.tagsList);
   sideWidget.els.tagsCard = tagsCard;
@@ -2882,25 +3309,34 @@ export function mountShoutboxDetail(rootEl, { id }) {
   // invalid/missing id (bad URL) — render the failure state, skip the fetch
   if (!Number.isFinite(id) || id <= 0) {
     const failCard = el("div", "shoutbox-detail__fail");
-    failCard.appendChild(el("li", "shoutbox__msg", i18n("shoutbox.load_failed")));
+    failCard.appendChild(messageRow(i18n("shoutbox.load_failed"), "div"));
     wrap.appendChild(failCard);
-    return { rootEl, destroy: () => (state.destroyed = true) };
+    return {
+      rootEl,
+      destroy: () => {
+        state.destroyed = true;
+        widgets.delete(sideWidget);
+        rootEl.classList.remove("shoutbox-page-grid");
+      },
+    };
   }
 
   // X-style header: back arrow + page title
   const header = el("div", "shoutbox-detail__header");
-  const back = el("a", "shoutbox-detail__back");
+  const back = el("a", "btn btn-flat no-text shoutbox-detail__back");
   back.href = "/shoutbox";
   back.title = i18n("shoutbox.detail_back");
   back.setAttribute("aria-label", i18n("shoutbox.detail_back"));
   back.innerHTML = iconHTML("arrow-left");
   header.appendChild(back);
-  header.appendChild(el("span", "shoutbox-detail__heading", i18n("shoutbox.detail_heading")));
+  header.appendChild(
+    el("span", "shoutbox-detail__heading", i18n("shoutbox.detail_heading"))
+  );
   wrap.appendChild(header);
 
   // parent message — borderless block, X-style
   const parent = el("article", "shoutbox-detail__parent");
-  parent.appendChild(el("li", "shoutbox__msg", "\u2026"));
+  parent.appendChild(messageRow(undefined, "div"));
   wrap.appendChild(parent);
 
   // reply compose row sits ABOVE the comment list, like X's detail page
@@ -2910,11 +3346,12 @@ export function mountShoutboxDetail(rootEl, { id }) {
   cAvatar.alt = "";
   const ta = el("textarea", "shoutbox__comment-input");
   ta.rows = 1;
-  ta.maxLength = 200;
+  ta.maxLength = viewer?.max_length || 200;
   ta.placeholder = i18n("shoutbox.comment_placeholder");
+  ta.setAttribute("aria-label", i18n("shoutbox.comment_placeholder"));
   const growTa = makeAutoGrow(ta);
 
-  // the same compose anatomy as the modal: avatar + column with the input,
+  // the same compose anatomy as the dialog: avatar + column with the input,
   // pending-image previews and the full toolbar; Post on the right
   const col = el("div", "shoutbox__reply-col");
   col.appendChild(ta);
@@ -2924,18 +3361,24 @@ export function mountShoutboxDetail(rootEl, { id }) {
   attWrap.hidden = true;
   col.appendChild(attWrap);
 
+  const update = () => {
+    publish.disabled = !canSend(ta.value, pending);
+  };
+
   const bar = el("div", "shoutbox__reply-bar");
-  const icons = buildComposerToolbar(ta, col, {
-    pending,
-    onUpload: () => {
-      renderPendingAttachments(attWrap, pending, update);
-      update();
-    },
-  });
-  bar.appendChild(icons);
+  bar.appendChild(
+    buildComposerToolbar(ta, col, {
+      pending,
+      // redraws also follow an upload finishing or failing — re-check the button
+      onUpload: () => {
+        renderPendingAttachments(attWrap, pending, update);
+        update();
+      },
+    })
+  );
 
   const actions = el("div", "shoutbox__composer-actions");
-  const publish = el("button", "shoutbox__send");
+  const publish = el("button", "btn btn-primary shoutbox__send");
   publish.type = "button";
   publish.textContent = i18n("shoutbox.publish");
   publish.disabled = true;
@@ -2950,61 +3393,49 @@ export function mountShoutboxDetail(rootEl, { id }) {
   // replies render below the compose row
   const listEl = el("div", "shoutbox__detail-list");
   wrap.appendChild(listEl);
+  // a detail card is an <article>: its containers also hold the "Show
+  // replies" buttons, so they are not lists
+  const detailRow = (m) => buildRow(widget, m, { tag: "article" });
 
-  const update = () => {
-    publish.disabled =
-      ta.value.trim().length === 0 && !pending.some((p) => p.status === "done");
-  };
-  update();
   ta.addEventListener("input", update);
 
-  const appendReply = (r) => {
-    listEl.querySelector(".shoutbox__detail-empty")?.remove();
-    listEl.appendChild(buildDetailReply(r));
-    listEl.scrollTop = listEl.scrollHeight;
-  };
-
   publish.addEventListener("click", () => {
-    const attachMd = pending
-      .filter((p) => p.status === "done" && p.short_url)
-      .map(
-        (p) =>
-          `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`,
-      )
-      .join("");
-    const text = (ta.value.trim() + attachMd).trim();
+    // attachments join the comment as image markdown lines
+    const text = (ta.value.trim() + attachmentMarkdown(pending)).trim();
     if (!text || publish.disabled) {
       return;
     }
-    publish.disabled = true;
-    publish.textContent = i18n("shoutbox.posting");
+    setBusy(publish, true, i18n("shoutbox.posting"));
     ajax("/shoutbox/messages.json", {
       type: "POST",
       data: { message: text, reply_to_id: id },
     })
       .then((payload) => {
         ta.value = "";
+        // emptied in place — the toolbar holds this array
         pending.length = 0;
         renderPendingAttachments(attWrap, pending, update);
-        update();
-        if (payload?.message) {
-          // instant apply with the same card anatomy as the list — the old
-          // appendReply rendered the legacy row style
-          applyNewReply(payload.message);
-        }
-        publish.disabled = false;
-        publish.textContent = i18n("shoutbox.publish");
+        // instant apply with the same card anatomy as the list
+        applyNewReply(payload?.message);
+        growTa();
         ta.focus();
       })
-      .catch((err) => {
-        publish.disabled = false;
-        publish.textContent = i18n("shoutbox.publish");
-        window.alert(err?.jqXHR?.responseJSON?.errors?.[0] || i18n("shoutbox.send_failed"));
+      .catch((err) => reportError(err))
+      .finally(() => {
+        setBusy(publish, false);
+        update();
       });
   });
 
   ta.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey || !event.shiftKey)) {
+    // a # suggestion handled this Enter (it is picked, not posted)
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (
+      event.key === "Enter" &&
+      (event.metaKey || event.ctrlKey || !event.shiftKey)
+    ) {
       event.preventDefault();
       if (!publish.disabled) {
         publish.click();
@@ -3044,7 +3475,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
       img.src = m.user.avatar_template.replace("{size}", "96");
       img.alt = "";
       img.loading = "lazy";
-      if (m.user?.username) img.setAttribute("data-user-card", m.user.username);
+      if (m.user?.username) {
+        img.setAttribute("data-user-card", m.user.username);
+      }
       grid.appendChild(img);
     }
     const cardCol = el("div", "shoutbox__card-main-col");
@@ -3052,171 +3485,46 @@ export function mountShoutboxDetail(rootEl, { id }) {
     const name = makeLink(userHref(m), "shoutbox-detail__name");
     name.textContent = m.user?.name || m.user?.username || "?";
     who.appendChild(name);
-    who.appendChild(el("span", "shoutbox-detail__handle", `@${m.user?.username || "?"}`));
+    who.appendChild(
+      el("span", "shoutbox-detail__handle", `@${m.user?.username || "?"}`)
+    );
 
     // top-right menu: edit / delete / pin / copy link
     const menuBtn = el("button", "jt-card__peek btn btn-flat no-text");
     menuBtn.type = "button";
     menuBtn.title = i18n("shoutbox.menu");
     menuBtn.setAttribute("aria-label", i18n("shoutbox.menu"));
+    menuBtn.setAttribute("aria-haspopup", "menu");
+    menuBtn.setAttribute("aria-expanded", "false");
     menuBtn.innerHTML = iconHTML("ellipsis-vertical");
     menuBtn.addEventListener("click", (event) => {
       event.stopPropagation();
-      who.querySelector(":scope > .shoutbox__menu")?.remove();
-      const menu = el("div", "shoutbox__menu");
-      const add = (label, cls, fn) => {
-        const b = el("button", "shoutbox__menu-item" + (cls ? " " + cls : ""));
-        b.type = "button";
-        b.textContent = label;
-        b.addEventListener("click", () => {
-          menu.remove();
-          document.removeEventListener("click", close);
-          fn();
-        });
-        menu.appendChild(b);
-      };
-      if (m.can_edit) {
-        add(i18n("shoutbox.edit"), "", () => {
-          if (editing) {
-            return;
-          }
-          const images = [
-            ...m.message.matchAll(/!\[([^\]\n]*)\]\(([^)\s]+)[^)]*\)/g),
-          ];
-          editing = {
-            id: m.id,
-            text: m.message
-              .replace(IMAGE_MD_RE_G, "")
-              .replace(/\n{3,}/g, "\n\n")
-              .trim(),
-            pending: images.map((g, i) => ({
-              id: `edit-${g[1] || i}`,
-              name: g[1] || "image",
-              status: "done",
-              short_url: g[2],
-            })),
-          };
-          renderParent();
-        });
-      }
-      if (m.can_delete) {
-        add(i18n("shoutbox.delete"), "is-danger", () => {
-          if (!window.confirm(i18n("shoutbox.confirm_delete"))) {
-            return;
-          }
-          ajax(`/shoutbox/messages/${m.id}.json`, { type: "DELETE" }).then(() =>
-            DiscourseURL.routeTo("/shoutbox"),
-          );
-        });
-      }
-      if (viewer?.staff) {
-        add(
-          i18n(m.pinned ? "shoutbox.unpin" : "shoutbox.pin"),
-          "",
-          () => {
-            ajax(`/shoutbox/messages/${m.id}/pin`, { type: "POST" }).then(() => {
+      openRowMenu(m, menuBtn, {
+        permalink: `${window.location.origin}/shoutbox/m/${m.id}`,
+        // this page re-renders its message in place instead of waiting for
+        // the live events the feed relies on
+        onDelete: () =>
+          deleteMessage(m, { onDone: () => DiscourseURL.routeTo("/shoutbox") }),
+        onPin: () =>
+          togglePin(m, {
+            onDone: () => {
               current = { ...current, pinned: !current.pinned };
               renderParent();
-            });
-          },
-        );
-      }
-      add(i18n("shoutbox.copy_link"), "", () => {
-        const url = `${window.location.origin}/shoutbox/m/${m.id}`;
-        navigator.clipboard?.writeText(url);
-        window.alert(i18n("shoutbox.copied"));
+            },
+          }),
       });
-      who.appendChild(menu);
-      const close = (event) => {
-        if (!who.contains(event.target)) {
-          menu.remove();
-          document.removeEventListener("click", close);
-        }
-      };
-      setTimeout(() => document.addEventListener("click", close), 0);
     });
     who.appendChild(menuBtn);
     cardCol.appendChild(who);
 
     if (editing && editing.id === m.id) {
-      // in-place editor — same toolbar and previews as the feed editor
-      const ta = el("textarea", "shoutbox__edit-input");
-      ta.value = editing.text;
-      ta.maxLength = viewer?.max_length || 200;
-      ta.rows = 3;
-      makeAutoGrow(ta);
-      ta.addEventListener("input", () => {
-        editing.text = ta.value;
+      // in-place editor — the same one as the feed's rows
+      const saveBtn = buildEditorBody(cardCol, {
+        onCancel: () => cancelRowEdit(m),
       });
-      const renderGrid = () =>
-        renderPendingAttachments(attWrap, editing.pending, null);
-      const attWrap = el("div", "shoutbox__attachments");
-      cardCol.appendChild(attWrap);
-      renderGrid();
-
-      const bar = el("div", "shoutbox__edit-bar");
-      const icons = buildComposerToolbar(ta, cardCol, {
-        pending: editing.pending,
-        onUpload: renderGrid,
-      });
-      bar.appendChild(icons);
-
-      const actions = el("div", "shoutbox__edit-actions");
-      const cancelBtn = el("button", "shoutbox__edit-cancel");
-      cancelBtn.type = "button";
-      cancelBtn.textContent = i18n("shoutbox.cancel");
-      cancelBtn.addEventListener("click", () => {
-        editing = null;
-        renderParent();
-      });
-      actions.appendChild(cancelBtn);
-
-      const saveBtn = el("button", "shoutbox__send shoutbox__edit-save");
-      saveBtn.type = "button";
-      saveBtn.textContent = i18n("shoutbox.save");
-      saveBtn.addEventListener("click", () => {
-        const attachMd = editing.pending
-          .filter((p) => p.status === "done" && p.short_url)
-          .map(
-            (p) =>
-              `\n![${p.name.replace(/\.[^.]+$/, "").slice(0, 60) || "image"}](${p.short_url})`,
-          )
-          .join("");
-        const text = (ta.value.trim() + attachMd).trim();
-        if (!text) {
-          return;
-        }
-        saveBtn.disabled = true;
-        saveBtn.textContent = i18n("shoutbox.posting");
-        ajax(`/shoutbox/messages/${editing.id}.json`, {
-          type: "PUT",
-          data: { message: text },
-        })
-          .then((payload) => {
-            if (payload?.message) {
-              messages.set(payload.message.id, payload.message);
-              current = payload.message;
-            }
-            editing = null;
-            renderParent();
-          })
-          .catch((err) => {
-            saveBtn.disabled = false;
-            saveBtn.textContent = i18n("shoutbox.save");
-            window.alert(
-              err?.jqXHR?.responseJSON?.errors?.[0] ||
-                i18n("shoutbox.send_failed"),
-            );
-          });
-      });
-      actions.appendChild(saveBtn);
-      bar.appendChild(actions);
-      cardCol.appendChild(bar);
-
+      saveBtn.addEventListener("click", () => saveRowEdit(saveBtn));
       grid.appendChild(cardCol);
       parent.appendChild(grid);
-      ta.focus();
-      ta.setSelectionRange(ta.value.length, ta.value.length);
       return;
     }
 
@@ -3234,7 +3542,8 @@ export function mountShoutboxDetail(rootEl, { id }) {
     parent.appendChild(grid);
 
     // X-style stats strip: comment (opens the reply modal), like, views,
-    // then the publish time — matching the feed card's stat order
+    // then the publish time — matching the feed card's stat order. The two
+    // interactive ones are the feed's own stat buttons
     const stats = el("div", "shoutbox-detail__stats");
     const stat = (icon, n, title) => {
       const s = el("span", "shoutbox-detail__stat");
@@ -3242,17 +3551,29 @@ export function mountShoutboxDetail(rootEl, { id }) {
       s.innerHTML = iconHTML(icon) + `<span class="number">${n || 0}</span>`;
       return s;
     };
-    const cBtn = el("button", "shoutbox-detail__stat shoutbox__comment-stat");
+    const cBtn = el(
+      "button",
+      "shoutbox-detail__stat shoutbox__stat-btn shoutbox__comment-stat"
+    );
     cBtn.type = "button";
     cBtn.title = i18n("shoutbox.comment");
     cBtn.setAttribute("aria-label", i18n("shoutbox.comment"));
     cBtn.innerHTML =
-      iconHTML("far-comment") + `<span class="number">${m.reply_count || 0}</span>`;
+      iconHTML("far-comment") +
+      `<span class="number">${m.reply_count || 0}</span>`;
     cBtn.addEventListener("click", () => openReplyModal(null, m));
     stats.appendChild(cBtn);
-    stats.appendChild(stat("heart", m.like_count, i18n("shoutbox.like")));
+    // like — toggled from here too, not only read
+    const likeBtn = el(
+      "button",
+      "shoutbox-detail__stat shoutbox__stat-btn shoutbox__like"
+    );
+    likeBtn.type = "button";
+    renderLikeBtn(likeBtn, m);
+    likeBtn.addEventListener("click", () => toggleLike(widget, m, likeBtn));
+    stats.appendChild(likeBtn);
     stats.appendChild(
-      stat("far-eye", m.views, i18n("shoutbox.views", { n: m.views || 0 })),
+      stat("far-eye", m.views, i18n("shoutbox.views", { n: m.views || 0 }))
     );
     const date = new Date(m.created_at);
     if (!isNaN(date.getTime())) {
@@ -3308,9 +3629,8 @@ export function mountShoutboxDetail(rootEl, { id }) {
         messages.set(m.id, m);
       }
       const card = (depth) => {
-        const li = buildRow(widget, m, {});
+        const li = detailRow(m);
         li.classList.add(`shoutbox__reply-${depth}`);
-        li.style.marginLeft = "0";
         return li;
       };
       if (isRootReply) {
@@ -3319,7 +3639,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
         if (stat && current) {
           stat.textContent = String(current.reply_count);
         }
-        const children = listEl.querySelector(":scope > .shoutbox__detail-children");
+        const children = listEl.querySelector(
+          ":scope > .shoutbox__detail-children"
+        );
         if (!children) {
           // the conversation had no comments yet (the placeholder is up) —
           // the registry already holds the reply, so build the list from it
@@ -3384,13 +3706,12 @@ export function mountShoutboxDetail(rootEl, { id }) {
       messages.set(m.id, r);
       const old = listEl.querySelector(`[data-id="${m.id}"]`);
       if (old) {
-        const li = buildRow(widget, m, {});
+        const li = detailRow(m);
         li.classList.add(
           old.classList.contains("shoutbox__reply-l2")
             ? "shoutbox__reply-l2"
-            : "shoutbox__reply-l1",
+            : "shoutbox__reply-l1"
         );
-        li.style.marginLeft = "0";
         old.replaceWith(li);
       }
     },
@@ -3423,7 +3744,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (siblings) {
         kids.set(
           dead.reply_to_id,
-          siblings.filter((r) => r.id !== mid),
+          siblings.filter((r) => r.id !== mid)
         );
       }
       if (dead.reply_to_id === Number(id)) {
@@ -3443,7 +3764,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
       }
       if ((kids.get(dead.reply_to_id) || []).length === 0) {
         // its last reply is gone — the toggle row goes with the branch
-        if (toggle.nextElementSibling?.classList.contains("shoutbox__replies-branch")) {
+        if (
+          toggle.nextElementSibling?.classList.contains(
+            "shoutbox__replies-branch"
+          )
+        ) {
           toggle.nextElementSibling.remove();
         }
         toggle.remove();
@@ -3458,9 +3783,16 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (state.destroyed || data.id !== Number(id) || !current) {
         return;
       }
+      // the re-render replaces the strip: a like given from its own button
+      // must not drop the keyboard focus with it
+      const refocus =
+        parent.querySelector(".shoutbox__like") === document.activeElement;
       current.like_count = data.like_count;
       current.liked = data.liked;
       renderParent();
+      if (refocus) {
+        parent.querySelector(".shoutbox__like")?.focus();
+      }
     },
     showError: () => {},
   };
@@ -3504,9 +3836,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
     const row = el("button", "shoutbox__replies-more");
     row.type = "button";
     const setLabel = () => {
-      row.textContent = expandedBranches.has(m.id)
+      const expanded = expandedBranches.has(m.id);
+      row.textContent = expanded
         ? i18n("shoutbox.hide_replies")
         : i18n("shoutbox.show_replies", { n: kidCount() });
+      row.setAttribute("aria-expanded", String(expanded));
     };
     setLabel();
     row.addEventListener("click", (event) => {
@@ -3523,30 +3857,20 @@ export function mountShoutboxDetail(rootEl, { id }) {
     return row;
   };
 
-  // branch container — the indent is set INLINE on purpose: theme CSS
-  // boxes load after plugin CSS and stomp margins, so the reply
-  // indentation the user asked for must not live in the cascade
-  const makeBranch = () => {
-    const branch = el("div", "shoutbox__replies-branch");
-    branch.style.marginLeft = "1.6em";
-    branch.style.paddingLeft = "0.7em";
-    return branch;
-  };
+  // a branch container — its indent and thread spine live in the stylesheet
+  // (.shoutbox__replies-branch); nested branches stack one level each
+  const makeBranch = () => el("div", "shoutbox__replies-branch");
 
-  // one expanded level: every child card gets the indented l2 treatment
-  // and the "Replying to @who" tag (they are answering someone specific);
+  // one expanded level: every child card gets the l2 depth class, and
   // children with their own replies carry the next toggle row
-  const fillBranch = (parentId, container) => {
+  const fillBranch = (parentId, box) => {
     for (const c of kids.get(parentId) || []) {
-      const li = buildRow(widget, c, {});
+      const li = detailRow(c);
       li.classList.add("shoutbox__reply-l2");
-      // the branch container owns the indent (1.6em inline per level) —
-      // zero the card's own --reply margin so depth stacks cleanly
-      li.style.marginLeft = "0";
-      container.appendChild(li);
+      box.appendChild(li);
       const toggle = buildToggle(c);
       if (toggle) {
-        container.appendChild(toggle);
+        box.appendChild(toggle);
         if (expandedBranches.has(c.id)) {
           const branch = makeBranch();
           fillBranch(c.id, branch);
@@ -3571,7 +3895,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     toggleLabels.clear();
     if (replies.length === 0) {
       listEl.appendChild(
-        el("div", "shoutbox__detail-empty", i18n("shoutbox.detail_empty")),
+        el("div", "shoutbox__detail-empty", i18n("shoutbox.detail_empty"))
       );
       return;
     }
@@ -3584,7 +3908,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
     // renderParent() above — the list holds comments ONLY (no parent copy).
     const roots = [];
     for (const r of replies) {
-      if (r.reply_to_id === Number(id) || !replies.some((x) => x.id === r.reply_to_id)) {
+      if (
+        r.reply_to_id === Number(id) ||
+        !replies.some((x) => x.id === r.reply_to_id)
+      ) {
         roots.push(r);
       } else {
         const arr = kids.get(r.reply_to_id) || [];
@@ -3592,19 +3919,16 @@ export function mountShoutboxDetail(rootEl, { id }) {
         kids.set(r.reply_to_id, arr);
       }
     }
-    const wrap = el("div", "shoutbox__detail-children");
+    const children = el("div", "shoutbox__detail-children");
 
     for (const r of roots) {
-      const li = buildRow(widget, r, {});
+      const li = detailRow(r);
+      // direct comments sit flush; only an open branch container indents
       li.classList.add("shoutbox__reply-l1");
-      // direct comments sit FLUSH — buildRow's --reply indent (meant for the
-      // old nested look) would invert the hierarchy now that the branch
-      // containers indent replies instead; inline beats any cascade
-      li.style.marginLeft = "0";
-      wrap.appendChild(li);
+      children.appendChild(li);
       const toggle = buildToggle(r);
       if (toggle) {
-        wrap.appendChild(toggle);
+        children.appendChild(toggle);
         if (expandedBranches.has(r.id)) {
           const branch = makeBranch();
           fillBranch(r.id, branch);
@@ -3612,7 +3936,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
         }
       }
     }
-    listEl.appendChild(wrap);
+    listEl.appendChild(children);
   };
 
   const fullRefresh = () => {
@@ -3625,7 +3949,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
         if (payload.viewer?.can_post) {
           compose.hidden = false;
           if (payload.viewer.avatar_template) {
-            cAvatar.src = payload.viewer.avatar_template.replace("{size}", "48");
+            cAvatar.src = payload.viewer.avatar_template.replace(
+              "{size}",
+              "48"
+            );
           }
           // the mount-time autogrow pass measured the hidden box (height 1px)
           requestAnimationFrame(growTa);
@@ -3646,7 +3973,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       .catch(() => {
         if (!state.destroyed) {
           parent.replaceChildren(
-            el("li", "shoutbox__msg", i18n("shoutbox.load_failed")),
+            messageRow(i18n("shoutbox.load_failed"), "div")
           );
         }
       });
@@ -3660,6 +3987,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
       state.destroyed = true;
       widgets.delete(widget);
       widgets.delete(sideWidget);
+      // a reply dialog or lightbox opened from this page goes with it
+      closeLayers();
+      // what the page built goes with it too: the mount node is left as found
+      rootEl.replaceChildren();
       rootEl.classList.remove("shoutbox-page-grid");
     },
   };
@@ -3667,7 +3998,4 @@ export function mountShoutboxDetail(rootEl, { id }) {
 
 export function unmountShoutboxDetail(widget) {
   widget?.destroy?.();
-  if (widget?.rootEl) {
-    widget.rootEl.replaceChildren();
-  }
 }

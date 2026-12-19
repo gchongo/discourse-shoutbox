@@ -1,11 +1,15 @@
 import Component from "@glimmer/component";
-import { service } from "@ember/service";
 import didInsert from "@ember/render-modifiers/modifiers/did-insert";
 import willDestroy from "@ember/render-modifiers/modifiers/will-destroy";
-import { mountShoutboxDetail, unmountShoutboxDetail } from "../lib/shoutbox-widget";
+import { service } from "@ember/service";
+import {
+  mountShoutboxDetail,
+  unmountShoutboxDetail,
+} from "../lib/shoutbox-widget.js";
 
 export default class ShoutboxDetail extends Component {
   @service router;
+
   widget = null;
   currentId = null;
   element = null;
@@ -28,7 +32,9 @@ export default class ShoutboxDetail extends Component {
     }
     // read the id straight from the URL — route-model plumbing through gjs
     // template args proved unreliable (arrived undefined -> NaN.json)
-    const id = Number(window.location.pathname.match(/\/shoutbox\/m\/(\d+)/)?.[1]);
+    const id = Number(
+      window.location.pathname.match(/\/shoutbox\/m\/(\d+)/)?.[1]
+    );
     if (!Number.isFinite(id) || id <= 0 || id === this.currentId) {
       return;
     }
@@ -46,6 +52,10 @@ export default class ShoutboxDetail extends Component {
   };
 
   <template>
-    <div class="shoutbox-detail-wrap" {{didInsert this.mount}} {{willDestroy this.unmount}}></div>
+    <div
+      class="shoutbox-detail-wrap"
+      {{didInsert this.mount}}
+      {{willDestroy this.unmount}}
+    ></div>
   </template>
 }

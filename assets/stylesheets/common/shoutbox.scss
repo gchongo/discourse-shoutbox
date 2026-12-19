@@ -1,357 +1,173 @@
-// Shoutbox message board. Styled exclusively with core CSS variables so it
-// adapts to any color scheme (including the jtech dark theme) without
-// theme-specific overrides.
+// Shoutbox — the Moments board: the feed (/shoutbox), the post detail page
+// (/shoutbox/m/:id), the homepage panel and the [data-shoutbox-mount] widget.
+//
+// Styling contract with the JTech theme
+// ──────────────────────────────────────
+// • Every colour, radius, shadow, type step and timing below reads a
+//   --shoutbox-* alias from the token block. Each alias is a JTech token with
+//   a core variable behind it, so the board follows the palette switch and
+//   the theme's corner_style setting, and still renders on a stock Discourse
+//   palette. Nothing in this file branches on light or dark.
+// • Buttons carry core's .btn classes wherever they can (set in the JS), so
+//   the theme's own button rules apply: hover tint, focus ring, the 1px press
+//   nudge, disabled state.
+// • Message cards reproduce the theme's topic-card behaviour: hover tint +
+//   stronger hairline, press scale with a spring release, focus-within
+//   hairline, hover-only affordances permanent on touch.
+// • Floating layers (menus, popovers, the reply dialog, the lightbox) reuse
+//   core's keyframes, so they animate exactly like the host app.
+// • Breakpoints are the theme's (core lib/viewport): 40rem is the phone step,
+//   64rem is where the sidebar column goes.
+//
+// Contents
+//   1. tokens                         8. in-place editor
+//   2. shared primitives              9. reply dialog
+//   3. panel variant                 10. lightbox and message media
+//   4. page layout                   11. sidebar cards
+//   5. composer                      12. detail page
+//   6. message card                  13. rendered markdown
+//   7. menu and popovers             14. narrow screens
+//                                   15. reduced motion
+
+// ── 1. tokens ────────────────────────────────────────────────────────────────
+// Global on purpose: the sidebar, the detail page, the reply dialog and the
+// lightbox all live outside the .shoutbox container.
 :root {
-  // shoutbox tokens — global so the sidebar and detail page (which live
-  // outside the .shoutbox container) can use them too; jtech theme tokens
-  // first, core fallbacks behind them
-  --shoutbox-border: var(--jt-border, var(--primary-low));
+  // surfaces
   --shoutbox-surface: var(--jt-surface, var(--secondary));
+  --shoutbox-surface-raised: var(--jt-surface-raised, var(--secondary));
+  --shoutbox-surface-sunken: var(--jt-surface-sunken, var(--primary-very-low));
+  --shoutbox-fill: var(--jt-fill, var(--secondary));
+
+  // hairlines
+  --shoutbox-border: var(--jt-border, var(--primary-low));
+  --shoutbox-border-strong: var(--jt-border-strong, var(--primary-low-mid));
+
+  // state tints — one signal per state, as in the theme
   --shoutbox-hover: var(--jt-hover, var(--primary-very-low));
-  --shoutbox-accent: var(--jt-accent, var(--tertiary));
-  --shoutbox-on-accent: var(--jt-on-accent, var(--secondary));
+  --shoutbox-active: var(--jt-active, var(--primary-low));
+  --shoutbox-pressed: var(--jt-pressed, var(--primary-low-mid));
+
+  // text
   --shoutbox-text: var(--jt-text, var(--primary));
-  --shoutbox-muted: var(--jt-text-muted, var(--primary-medium));
+  --shoutbox-muted: var(--jt-text-muted, var(--primary-high));
+  --shoutbox-subtle: var(--jt-text-subtle, var(--primary-medium));
+
+  // accent and focus
+  --shoutbox-accent: var(--jt-accent, var(--tertiary));
+  --shoutbox-accent-hover: var(--tertiary-hover, var(--tertiary));
+  --shoutbox-on-accent: var(--jt-on-accent, var(--secondary));
+  --shoutbox-focus: var(--jt-focus, var(--tertiary));
+  --shoutbox-glow: var(--jt-glow, var(--primary-very-low));
+
+  // elevation — floating layers only, cards stay flat
+  --shoutbox-shadow-menu: var(--jt-shadow-menu, var(--shadow-dropdown));
+  --shoutbox-shadow-modal: var(--jt-shadow-modal, var(--shadow-card));
+
+  // scrollbars: thin, and invisible until the pointer is over the scroller
+  --shoutbox-scroll-thumb: var(--jt-scroll-thumb, var(--primary-medium));
+  --shoutbox-scroll-thumb-active: var(
+    --jt-scroll-thumb-active,
+    var(--primary-high)
+  );
+
+  // radii by role
+  --shoutbox-radius-sm: var(--jt-radius-sm, 0.5em);
+  --shoutbox-radius-md: var(--jt-radius-md, 0.625em);
   --shoutbox-radius: var(--jt-radius-lg, 0.75em);
-  --shoutbox-radius-avatar: var(--jt-radius-avatar, 30%);
+  --shoutbox-radius-xl: var(--jt-radius-xl, 1em);
+  --shoutbox-radius-control: var(
+    --jt-radius-control,
+    var(--d-border-radius, 0.5em)
+  );
+  --shoutbox-radius-field: var(
+    --jt-radius-field,
+    var(--d-border-radius, 0.5em)
+  );
   --shoutbox-radius-pill: var(--jt-radius-pill, 999px);
+  --shoutbox-radius-avatar: var(--jt-radius-avatar, 30%);
+
+  // type steps
+  --shoutbox-text-xs: var(--jt-text-xs, var(--font-down-2));
+  --shoutbox-text-sm: var(--jt-text-sm, var(--font-down-2));
+  --shoutbox-text-md: var(--jt-text-md, var(--font-down-1));
+  --shoutbox-text-body: var(--jt-text-body, var(--font-0));
+  --shoutbox-text-reading: var(--jt-text-reading, var(--font-up-1));
+  --shoutbox-text-lg: var(--jt-text-lg, var(--font-up-2));
+  --shoutbox-tracking-body: var(--jt-tracking-body, normal);
+  --shoutbox-tracking-ui: var(--jt-tracking-ui, normal);
+  --shoutbox-tracking-heading: var(--jt-tracking-heading, normal);
+
+  // the theme's body leading
+  --shoutbox-leading: var(--line-height-large, 1.55);
+
+  // motion — the theme's one transition token, plus the two curves the theme
+  // writes as literals (card press in / spring release)
+  --shoutbox-motion: var(--jt-motion, 0.18s cubic-bezier(0.2, 0, 0, 1));
+  --shoutbox-motion-press: 0.1s cubic-bezier(0.2, 0, 0, 1);
+  --shoutbox-motion-spring: 0.45s cubic-bezier(0.3, 1.8, 0.5, 1);
+
+  // Layers that sit ON TOP of user images (carousel arrows, the remove ×) or
+  // a dimmed page: the theme's surface tokens carry no contrast guarantee
+  // there, so these keep a fixed dark scrim with white glyphs.
+  --shoutbox-scrim: rgb(0 0 0 / 55%);
+  --shoutbox-scrim-hover: rgb(0 0 0 / 78%);
+  --shoutbox-on-scrim: #fff;
 }
 
-.shoutbox {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  background: var(--shoutbox-surface);
+// Sizing hooks, scoped like the theme's own --jt-*-control variables.
+// --shoutbox-tool: one toolbar / icon-button box
+// --shoutbox-stat:  one stats-strip slot (all slots share it, so the icons sit
+//                   at equal intervals on every card)
+:is(
+  .shoutbox,
+  .shoutbox-side,
+  .shoutbox-page-grid,
+  .shoutbox__reply-overlay,
+  .shoutbox__lightbox
+) {
+  --shoutbox-tool: 2rem;
+  --shoutbox-stat: 3.4em;
+}
+
+// ── 2. shared primitives ─────────────────────────────────────────────────────
+
+// A theme hairline: translucent, fading out at both ends. Straight edges only
+// (border-image ignores corner radii).
+@mixin shoutbox-rule-x($color: var(--shoutbox-border)) {
+  border-image: linear-gradient(
+      to right,
+      transparent,
+      #{$color} var(--jt-fade, 0),
+      #{$color} calc(100% - var(--jt-fade, 0)),
+      transparent
+    )
+    1;
+}
+
+// The theme's floating surface: raised, hairline, card radius, menu shadow.
+@mixin shoutbox-float {
+  background: var(--shoutbox-surface-raised);
   border: 1px solid var(--shoutbox-border);
   border-radius: var(--shoutbox-radius);
-  // NB: no overflow:hidden here — it would turn .shoutbox into the sticky
-  // scroll container and push a sticky head DOWN by the header offset.
+  box-shadow: var(--shoutbox-shadow-menu);
 }
 
-// Rounded-corner clipping is only needed on the card-style panel variant.
-.shoutbox--panel {
-  overflow: hidden;
-}
-
-// ── head ─────────────────────────────────────────────────────────────────────
-.shoutbox__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5em;
-  padding: 0.6em 0.85em;
-  background: var(--tertiary-low);
-  border-bottom: 1px solid var(--shoutbox-border);
-}
-
-.shoutbox__title {
-  font-weight: bold;
-  color: var(--shoutbox-text);
-  flex: 1 1 auto;
-}
-
-// Head icon buttons (panel variant): expand-to-full-page and ＋ compose.
-.shoutbox__open,
-.shoutbox__compose-toggle {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-accent);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0.3em 0.45em;
-  border-radius: var(--jt-radius-field);
-  flex-shrink: 0;
-  font-size: var(--font-up-1);
-
-  &:hover {
-    background: var(--shoutbox-hover);
-    color: var(--shoutbox-accent);
-    text-decoration: none;
-  }
-
-  .d-icon {
-    width: 1em;
-    height: 1em;
-  }
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-// ── list ─────────────────────────────────────────────────────────────────────
-.shoutbox__list {
-  list-style: none;
-  margin: 0;
-  padding: 0.25em 0;
+// The theme's scroll region: thin bar, invisible until hovered, and scroll
+// chaining stops at its edge.
+@mixin shoutbox-scroll {
   overflow-y: auto;
-  flex: 1 1 auto;
-  min-height: 6em;
-
-  .shoutbox--panel & {
-    height: var(--shoutbox-panel-height, 220px);
-  }
-
-  .shoutbox--page & {
-    height: calc(100dvh - var(--header-offset, 4em) - 180px);
-    min-height: 16em;
-  }
-}
-
-.shoutbox__msg {
-  padding: 1em;
-  text-align: center;
-  color: var(--primary-medium);
-}
-
-@keyframes shoutbox-new {
-  from {
-    background: var(--tertiary-low);
-  }
-  to {
-    background: transparent;
-  }
-}
-
-.shoutbox__item--new {
-  animation: shoutbox-new 2.5s ease-out;
-}
-
-.shoutbox__main {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.shoutbox__meta-line {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5em;
-}
-
-.shoutbox__meta-actions {
-  margin-left: auto;
-  display: inline-flex;
-  gap: 0.4em;
-}
-
-.shoutbox__name {
-  font-weight: bold;
-  font-size: var(--font-0);
-  color: var(--shoutbox-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 
   &:hover {
-    text-decoration: none;
-    color: var(--shoutbox-accent);
+    scrollbar-color: var(--shoutbox-scroll-thumb) transparent;
   }
 }
 
-.shoutbox__time {
-  font-size: var(--font-down-2);
-  color: var(--primary-medium);
-  white-space: nowrap;
-}
-
-.shoutbox__text {
-  margin-top: 0.15em;
-  color: var(--shoutbox-text);
-  word-break: break-word;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-
-  .shoutbox--page & {
-    -webkit-line-clamp: unset;
-    display: block;
-    // same size as the homepage topic-card body (jt-text-md, 14.9px)
-    font-size: var(--jt-text-md, var(--font-0));
-    line-height: var(--line-height-large, 1.55);
-    line-height: 1.45;
-  }
-}
-
-// memos-style long content: 200px clamp, fade, show-more
-
-.shoutbox__emoji {
-  width: 1.25em;
-  height: 1.25em;
-  vertical-align: -0.25em;
-}
-
-.shoutbox__link {
-  color: var(--shoutbox-accent);
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.shoutbox__mention {
-  color: var(--shoutbox-accent);
-  font-weight: bold;
-
-  &:hover {
-    text-decoration: none;
-  }
-}
-
-// ── row actions ──────────────────────────────────────────────────────────────
-.shoutbox__actions {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.25em;
-  margin-top: 0.4em;
-  max-width: 425px;
-}
-
-.shoutbox__action {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-muted);
-  cursor: pointer;
-  border-radius: var(--shoutbox-radius-pill);
-  padding: 0.45em;
-  min-width: 36px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3em;
-  font-size: var(--font-0);
-  line-height: 1;
-  transition: background 0.15s ease, color 0.15s ease;
-
-  .d-icon {
-    width: 1.1em;
-    height: 1.1em;
-  }
-
-  &:hover:not(.shoutbox__action--views) {
-    background: var(--jt-accent-soft, var(--shoutbox-hover));
-    color: var(--shoutbox-accent);
-  }
-
-  &--views {
-    cursor: default;
-
-    .shoutbox__action-label {
-      font-size: var(--font-0);
-    }
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-}
-
-// ── composer (memos-style) ───────────────────────────────────────────────────
-.shoutbox__foot {
-  border-top: 1px solid var(--shoutbox-border);
-  padding: 0.5em 0.6em;
-  background: var(--shoutbox-surface);
-}
-
-// The theme's .jt-card__foot is a horizontal stats strip — right for a card's
-// like/view row, wrong for the composer foot (it shrinks the composer row to
-// its content width, so the Post button never reaches the right edge).
-// The composer foot is the one directly under .shoutbox; card stats feet live
-// inside .shoutbox__item and keep the theme layout. (0,2,0) beats the theme.
-.shoutbox > .shoutbox__foot.jt-card__foot {
-  flex-direction: column;
-  align-items: stretch;
-}
-
-.shoutbox__foot .shoutbox__composer-row {
-  flex: 1 1 auto;
-  width: 100%;
-}
-
-// Page variant: frame the composer like a message card — same surface,
-// border and radius — so it reads as the first card of the feed (memos does
-// the same). (0,3,0) out-ranks the composer's padding/hairline rules.
-.shoutbox--page > .shoutbox__foot.jt-card__foot {
-  background: var(--jt-surface-raised);
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-lg);
-  // breathing room between the composer card and the first message card
-  margin-bottom: 0.9em;
-}
-
-.shoutbox__composer-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75em;
-  position: relative;
-}
-
-.shoutbox__composer-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: var(--shoutbox-radius-avatar);
-  border: 1px solid var(--shoutbox-border);
-  object-fit: cover;
-  flex-shrink: 0;
-  margin-top: 0.2em;
-}
-
-.shoutbox__composer-col {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  // anchors the tag suggestions popover
-  position: relative;
-}
-
-.shoutbox__composer {
-  flex: 1 1 auto;
-  resize: none;
-  min-height: 2.6em;
-  max-height: 50vh;
-  padding: 0.35em 0;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-  line-height: var(--line-height-medium);
-
-  &::placeholder {
-    color: var(--shoutbox-muted);
-  }
-
-  &:focus {
-    outline: none;
-  }
-}
-
-.shoutbox__composer-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5em;
-  border-top: 1px solid var(--shoutbox-border);
-  margin-top: 0.6em;
-  padding-top: 0.45em;
-}
-
-.shoutbox__composer-icons {
-  display: flex;
-  align-items: center;
-  gap: 0.1em;
-  min-width: 0;
-}
-
-.shoutbox__composer-icons {
-  overflow-x: auto;
+// A scroller with no bar at all (toolbars, carousels).
+@mixin shoutbox-no-bar {
   scrollbar-width: none;
 
   &::-webkit-scrollbar {
@@ -359,330 +175,177 @@
   }
 }
 
-// auto-growing textareas: no scrollbar while growing (JS hides it), a thin
-// themed one past the max-height cap
-.shoutbox__composer,
-.shoutbox__comment-input,
-.shoutbox__reply-input,
-.shoutbox__edit-input {
-  // deterministic full width — a textarea's intrinsic width is ~20 chars, so
-  // it must never rely on flex stretch to fill its column
-  display: block;
-  width: 100%;
-  // the pointing card must not turn the caret into a hand while editing
-  cursor: text;
-
-  scrollbar-width: thin;
-  scrollbar-color: var(--jt-border-strong, var(--primary-low-mid)) transparent;
-
-  &::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  &::-webkit-scrollbar-thumb {
-    background: var(--jt-border-strong, var(--primary-low-mid));
-    border-radius: var(--jt-radius-pill);
-  }
-
-  &::-webkit-scrollbar-track {
-    background: transparent;
-  }
-
-  // no arrow buttons / corner on the custom scrollbar
-  &::-webkit-scrollbar-button,
-  &::-webkit-scrollbar-corner {
-    display: none;
-  }
-}
-
-// # tag button (text glyph, same hit area as the icon buttons)
-.shoutbox__tag-btn {
-  font-weight: 700;
-  font-size: 1.1em;
-  line-height: 1;
-}
-
-.shoutbox__tag-pop {
-  position: absolute;
-  bottom: 3em;
-  left: 0;
-  z-index: 5;
-  display: flex;
-  flex-direction: column;
-  min-width: 11em;
-  max-height: 12em;
-  overflow-y: auto;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-sm, 0.5em);
-  padding: 0.3em;
-  box-shadow: var(--jt-shadow-modal);
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-.shoutbox__tag-option {
+// An icon button on a dark scrim (over an image or a dimmed page).
+@mixin shoutbox-scrim-button($size) {
   appearance: none;
-  border: none;
-  background: none;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 0.8em;
-  width: 100%;
-  text-align: left;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-  padding: 0.35em 0.6em;
-  border-radius: var(--jt-radius-field);
-  cursor: pointer;
-
-  &:hover {
-    background: var(--shoutbox-hover);
-  }
-}
-
-.shoutbox__tag-count {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-down-2);
-}
-
-.shoutbox__composer-btn {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-accent);
-  cursor: pointer;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--jt-radius-pill);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: background 0.15s ease;
-
-  &:hover {
-    background: var(--shoutbox-hover);
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .d-icon {
-    width: 1em;
-    height: 1em;
-  }
-}
-
-.shoutbox__composer-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.6em;
-  flex-shrink: 0;
-  // belt-and-braces: keep count + Post pinned to the right even if a theme
-  // rule ever changes the bar's justify-content
-  margin-left: auto;
-}
-
-.shoutbox__send {
-  appearance: none;
-  border: none;
-  cursor: pointer;
-  border-radius: var(--shoutbox-radius-pill);
-  padding: 0.3em 1.1em;
-  font-size: var(--font-0);
-  font-weight: bold;
-  color: var(--shoutbox-on-accent);
-  background: var(--shoutbox-accent);
-  transition: background 0.15s ease, color 0.15s ease;
-
-  &:hover:not(:disabled) {
-    background: var(--tertiary-hover, var(--shoutbox-accent));
-    color: var(--shoutbox-on-accent);
-  }
-
-  &:disabled {
-    cursor: default;
-    background: var(--jt-border-strong, var(--primary-low-mid));
-    color: var(--shoutbox-muted);
-  }
-}
-
-
-// Panel variant: the composer lives in the ＋ popup, the foot is never used.
-.shoutbox--panel .shoutbox__foot {
-  display: none;
-}
-
-.shoutbox__compose-pop {
-  position: absolute;
-  bottom: 3em;
-  left: 0.6em;
-  right: 0.6em;
-  z-index: z("dropdown") + 2;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low-mid));
-  border-radius: var(--jt-radius-md);
-  box-shadow: var(--jt-shadow-menu);
-  padding: 0.5em;
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-.shoutbox__login {
-  display: block;
-  text-align: center;
-  padding: 0.4em;
-  color: var(--primary-medium);
-  font-size: var(--font-0);
-
-  &:hover {
-    text-decoration: none;
-    color: var(--tertiary);
-  }
-}
-
-// ── popovers ─────────────────────────────────────────────────────────────────
-// Zero-height positioned wrap: popovers anchor to wherever the wrap sits —
-// widget bottom on the panel variant, right under the composer on the page.
-.shoutbox__popovers {
-  position: relative;
-  height: 0;
-}
-
-.shoutbox__emoji-pop {
-  position: absolute;
-  bottom: 4em;
-  left: 0.6em;
-  z-index: z("dropdown") + 1;
-  display: grid;
-  grid-template-columns: repeat(8, 2em);
-  gap: 2px;
-  padding: 0.5em;
-  max-width: calc(100% - 1.2em);
-  max-height: 12em;
-  overflow-y: auto;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low-mid));
-  border-radius: var(--jt-radius-sm);
-  box-shadow: var(--jt-shadow-menu);
-
-  // the hidden attribute alone can't win against the display: grid above
-  &[hidden] {
-    display: none;
-  }
-}
-
-.shoutbox__emoji-option {
-  width: 1.6em;
-  height: 1.6em;
-  cursor: pointer;
-  background: transparent;
-  border: none;
+  width: $size;
+  height: $size;
   padding: 0;
+  color: var(--shoutbox-on-scrim);
+  background: var(--shoutbox-scrim);
+  border: 0;
+  border-radius: var(--shoutbox-radius-pill);
+  cursor: pointer;
+  transition: background-color var(--shoutbox-motion);
 
   &:hover {
-    transform: scale(1.2);
+    background: var(--shoutbox-scrim-hover);
   }
 }
 
-.shoutbox__mention-pop {
-  position: absolute;
-  bottom: 4em;
-  left: 3.2em;
-  right: 0.6em;
-  z-index: z("dropdown") + 1;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low-mid));
-  border-radius: var(--jt-radius-sm);
-  box-shadow: var(--jt-shadow-menu);
-  overflow: hidden;
-
-  &[hidden] {
-    display: none;
-  }
+// Focus ring — the theme's (2px, --jt-focus, offset 2px). The theme's global
+// rule already covers links and bare buttons; this restates it for the layers
+// that render outside the app shell (the reply dialog, the lightbox), and
+// pulls the ring inside where a scroll container would clip it. The offset
+// needs !important only because the theme forces its own with one.
+:where(.shoutbox, .shoutbox-side, .shoutbox__reply-overlay, .shoutbox__lightbox)
+  :is(a, button, [role="button"]):focus-visible {
+  outline: 2px solid var(--shoutbox-focus);
+  outline-offset: 2px;
 }
 
-.shoutbox__mention-option {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 0.6em;
-  padding: 0.5em 0.7em;
-  border: none;
-  border-bottom: 1px solid var(--primary-very-low);
-  background: transparent;
-  color: var(--primary);
-  text-align: left;
-  cursor: pointer;
+:where(
+    .shoutbox__reply-icons,
+    .shoutbox__menu,
+    .shoutbox__reply-emoji,
+    .shoutbox__tag-pop,
+    .shoutbox__mention-pop
+  )
+  :is(a, button, [role="button"]):focus-visible {
+  outline-offset: -2px !important;
+}
 
-  &:last-child {
-    border-bottom: none;
-  }
+// Links inside board text follow the theme's UI-link convention: text colour,
+// a hairline underline that turns solid on hover.
+@mixin shoutbox-text-link {
+  color: var(--shoutbox-text);
+  text-decoration: underline;
+  text-decoration-color: var(--shoutbox-border-strong);
+  text-underline-offset: 0.15em;
+  transition:
+    color var(--shoutbox-motion),
+    text-decoration-color var(--shoutbox-motion);
 
   &:hover,
-  &.is-active {
-    background: var(--tertiary-low);
-  }
-
-  img {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--jt-radius-avatar);
-    flex-shrink: 0;
-  }
-
-  span {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-
-    b {
-      font-size: var(--font-0);
-    }
-
-    small {
-      font-size: var(--font-down-2);
-      color: var(--primary-medium);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
+  &:focus-visible {
+    color: var(--shoutbox-text);
+    text-decoration-color: currentcolor;
   }
 }
 
-// ── homepage panel placement ─────────────────────────────────────────────────
+// ── 3. panel variant (homepage, [data-shoutbox-mount]) ──────────────────────
+// A single theme card: head, a short scrolling list of message cards. It is a
+// read-only preview — posting happens on the full page, and the head's
+// expand button leads there.
+.shoutbox--panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+
+  // clips the list to the card's rounded corners
+  overflow: hidden;
+
+  > .shoutbox__foot {
+    display: none;
+  }
+}
+
 .shoutbox-home-panel {
-  margin-bottom: 1.5em;
+  margin-bottom: var(--space-6);
 }
 
-// ── full page: X (twitter) style timeline ────────────────────────────────────
+.shoutbox__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--shoutbox-border);
+}
+
+.shoutbox__title {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  color: var(--shoutbox-text);
+
+  .d-icon {
+    color: var(--shoutbox-subtle);
+  }
+}
+
+.shoutbox__head .jt-card__peek.shoutbox__open {
+  // always visible here — it is the only way out of the panel
+  opacity: 1;
+}
+
+// the list
+.shoutbox__list {
+  display: flex;
+  flex-direction: column;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+
+  .shoutbox--panel & {
+    flex: 1 1 auto;
+    gap: var(--space-2);
+    height: var(--shoutbox-panel-height, 220px);
+    padding: var(--space-2);
+
+    @include shoutbox-scroll;
+  }
+}
+
+// placeholder / empty / failed row
+.shoutbox__msg {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  gap: var(--space-2);
+  min-height: 6em;
+  padding: var(--space-4);
+  font-size: var(--shoutbox-text-md);
+  line-height: var(--shoutbox-leading);
+  color: var(--shoutbox-muted);
+  text-align: center;
+}
+
+// ── 4. page layout ───────────────────────────────────────────────────────────
 // width: 100% is load-bearing — the wrap can land inside a grid/flex parent
 // (theme sidebar layouts) where a block child would otherwise shrink-to-fit.
-// The host is also the memos-style grid: timeline column + sticky side cards
-// on wide screens, single column with the side hidden below the breakpoint.
-.shoutbox-page-wrap {
+.shoutbox-page-wrap,
+.shoutbox-detail-wrap {
   width: 100%;
 }
 
+.shoutbox-detail-wrap {
+  min-height: 60dvh;
+}
+
+// The host doubles as the grid: feed column + a fixed-width sticky sidebar.
+// No top margin — the main outlet's own padding already sets that gap.
 .shoutbox-page-grid {
   display: grid;
-  // feed takes ALL remaining width (1fr) so no slack gutters are left
-  // flanking it; only the sidebar is fixed
   grid-template-columns: minmax(0, 1fr) 19em;
-  gap: 2em;
+  gap: var(--space-8);
   align-items: start;
   max-width: 68em;
-  margin: 1em auto 2em;
+  margin: 0 auto var(--space-8);
 
-  @media (width < 62em) {
+  @media (width < 64rem) {
     grid-template-columns: minmax(0, 1fr);
 
     .shoutbox-side {
@@ -692,597 +355,941 @@
 }
 
 .shoutbox--page {
-  width: 100%;
-  min-height: 70dvh;
-}
-
-.shoutbox-side {
-  position: sticky;
-  top: calc(var(--header-offset, 4em) + 1em);
   display: flex;
   flex-direction: column;
-  gap: 1.25em;
-  // independent vertical scroll, like Discourse's own sidebar: the column
-  // sticks to the viewport and scrolls within itself while the feed scrolls
-  max-height: calc(100dvh - var(--header-offset, 4em) - 2em);
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--jt-border-strong, var(--primary-low-mid)) transparent;
-  overscroll-behavior: contain;
-
-  &::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  &::-webkit-scrollbar-thumb {
-    background: var(--jt-border-strong, var(--primary-low-mid));
-    border-radius: var(--jt-radius-pill);
-  }
-
-  &::-webkit-scrollbar-track {
-    background: transparent;
-  }
-}
-
-.shoutbox-side__card {
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-lg);
-  padding: 1em;
-}
-
-// sidebar search: standalone pill (no card chrome) — icon sits absolutely
-// inside, focus ring in the accent color (memos reference)
-.shoutbox-side__card--search {
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  padding: 0;
-  margin-bottom: 1.25em;
-}
-
-.shoutbox-side__search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-pill);
-  transition: box-shadow 0.15s ease;
-
-  &:focus-within {
-    box-shadow: 0 0 0 1px var(--jt-accent, var(--tertiary));
-  }
-}
-
-.shoutbox-side__search-icon {
-  position: absolute;
-  left: 1em;
-  top: 50%;
-  transform: translateY(-50%);
-  display: inline-flex;
-  color: var(--shoutbox-muted);
-
-  svg {
-    width: 1.1em;
-    height: 1.1em;
-  }
-}
-
-// (0,3,0): out-rank the theme's generic input styling, which paints its own
-// grey rounded background INSIDE the pill — that was the "double layer"
-.shoutbox-side .shoutbox-side__search .shoutbox-side__search-input {
-  flex: 1;
-  min-width: 0;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  border: none;
-  outline: none;
-  box-shadow: none;
-  color: var(--shoutbox-text);
-  font-size: 0.94em;
-  padding: 0.75em 1em 0.75em 3em;
-  margin: 0;
-
-  &::-webkit-search-decoration,
-  &::-webkit-search-cancel-button,
-  &::-webkit-search-results-button {
-    -webkit-appearance: none;
-    display: none;
-  }
-
-  &::placeholder {
-    color: var(--shoutbox-muted);
-  }
-}
-
-// "What's new" excerpt rows (memos-style): no dividers, hover fill, trailing
-// ⁝ that fades in on hover
-.shoutbox-side__excerpt-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 0.75em;
   width: 100%;
-  text-align: left;
-  background: none;
-  border: none;
-  border-radius: var(--jt-radius-sm);
-  padding: 0.7em 0.5em;
-  cursor: pointer;
+  min-height: 70dvh;
 
-  &:hover {
-    background: var(--shoutbox-hover);
+  > .shoutbox__list {
+    gap: var(--space-3);
+    min-height: 40dvh;
   }
 }
 
-.shoutbox-side__excerpt-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.shoutbox-side__excerpt-meta {
-  font-size: var(--font-down-2);
-  line-height: 1;
-  color: var(--shoutbox-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.shoutbox-side__excerpt {
-  margin-top: 0.25em;
-  font-weight: 700;
-  color: var(--shoutbox-text);
-  font-size: 0.94em;
-  line-height: 1.35;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-
-  // inline emoji images inside the excerpt
-  .shoutbox-side__emoji {
-    width: 1.1em;
-    height: 1.1em;
-    vertical-align: -0.2em;
-    margin: 0 0.05em;
-  }
-}
-
-.shoutbox-side__excerpt-dots {
-  display: inline-flex;
-  flex-shrink: 0;
-  color: var(--shoutbox-muted);
-  opacity: 0;
-  transition: opacity 0.15s ease;
-}
-
-.shoutbox-side__excerpt-row:hover .shoutbox-side__excerpt-dots {
-  opacity: 1;
-}
-
-.shoutbox-side__more {
-  display: inline-block;
-  background: none;
-  border: none;
-  padding: 0.5em 0 0;
-  color: var(--shoutbox-accent);
-  font-size: var(--font-0);
-  cursor: pointer;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-// sidebar search: hide non-matching feed rows
+// feed rows that the sidebar search filters out
 .shoutbox--hidden {
   display: none !important;
 }
 
-.shoutbox-side__title {
-  font-weight: 800;
-  font-size: 1.1em;
-  color: var(--primary);
-  margin-bottom: 0.6em;
+// sticky side column with its own scroll, like Discourse's own sidebar: it
+// sticks to the viewport and scrolls within itself while the feed scrolls
+.shoutbox-side {
+  position: sticky;
+  top: calc(var(--header-offset, 4rem) + var(--space-4));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-height: calc(100dvh - var(--header-offset, 4rem) - var(--space-8));
+
+  @include shoutbox-scroll;
 }
 
-.shoutbox-side__row {
+// ── 5. composer ──────────────────────────────────────────────────────────────
+// On the page variant the composer sits on top of the feed, framed like a
+// message card, so it reads as the first card of the timeline.
+.shoutbox--page > .shoutbox__foot {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: 0;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+}
+
+.shoutbox__login {
+  display: block;
+  padding: var(--space-2) 0;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+  text-align: center;
+}
+
+a.shoutbox__login {
+  @include shoutbox-text-link;
+}
+
+.shoutbox__composer-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.shoutbox__composer-avatar {
+  flex-shrink: 0;
+  width: 2rem;
+  height: 2rem;
+  margin-top: var(--space-1);
+  object-fit: cover;
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-avatar);
+}
+
+// anchors the tag / emoji popovers
+.shoutbox__composer-col {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+// The auto-growing textareas (composer, reply, comment, in-place editor).
+// Inline, like X and Discourse's own quick-reply: no box, the caret is the
+// focus indicator — the theme exempts text entry from its focus ring too.
+:is(
+  .shoutbox__composer,
+  .shoutbox__comment-input,
+  .shoutbox__reply-input,
+  .shoutbox__edit-input
+) {
+  display: block;
+
+  // deterministic full width — a textarea's intrinsic width is ~20 chars, so
+  // it must never rely on flex stretch to fill its column
+  width: 100%;
+  min-height: 2.6em;
+  padding: 0.35em 0;
+  resize: none;
+  color: var(--shoutbox-text);
+  font-size: var(--shoutbox-text-body);
+  line-height: 1.5;
+  background: transparent;
+  border: 0;
+
+  // the pointing card must not turn the caret into a hand while editing
+  cursor: text;
+  scrollbar-width: thin;
+  scrollbar-color: var(--shoutbox-scroll-thumb) transparent;
+
+  &::placeholder {
+    color: var(--shoutbox-subtle);
+  }
+
+  &:focus,
+  &:focus-visible {
+    outline: none;
+  }
+}
+
+.shoutbox__composer {
+  flex: 1 1 auto;
+  max-height: 50vh;
+}
+
+.shoutbox__comment-input,
+.shoutbox__reply-input {
+  max-height: 10em;
+}
+
+.shoutbox__edit-input {
+  min-height: 3em;
+  max-height: 12em;
+}
+
+.shoutbox__composer-bar {
   display: flex;
   align-items: center;
-  gap: 0.6em;
-  padding: 0.3em 0;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--shoutbox-border);
+}
 
-  img {
-    width: 24px;
-    height: 24px;
-    border-radius: var(--jt-radius-avatar);
+// The toolbar row, shared by every compose surface: icon buttons in a strip
+// that scrolls on narrow screens (the actions stay pinned).
+.shoutbox__reply-icons {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--space-half);
+  min-width: 0;
+
+  @include shoutbox-no-bar;
+
+  > * {
     flex-shrink: 0;
   }
 }
 
-.shoutbox-side__name {
-  font-weight: bold;
-  color: var(--primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+// An icon-only toolbar button on core's .btn base: the box is the theme's
+// icon-button recipe; colour / hover / focus / press come from the theme.
+.shoutbox__composer-btn.btn {
+  display: grid;
+  place-items: center;
+  width: var(--shoutbox-tool);
+  height: var(--shoutbox-tool);
+  min-height: 0;
+  padding: 0;
+  font-size: var(--shoutbox-text-body);
 
-  &:hover {
-    text-decoration: none;
-    color: var(--tertiary);
+  &[disabled],
+  &.is-busy {
+    opacity: 0.5;
+    pointer-events: none;
   }
 }
 
-// follow toggle (suggested members) — solid when not following, outline after
-.shoutbox-side__follow {
-  // NB: the sidebar sits OUTSIDE the .shoutbox scope, where the --shoutbox-*
-  // aliases are undefined — core variables only, or the label goes invisible
-  appearance: none;
-  border: 1px solid var(--tertiary);
-  background: var(--tertiary);
-  color: var(--secondary);
-  font-size: var(--font-down-2);
-  font-weight: 600;
-  padding: 0.25em 0.8em;
-  border-radius: var(--jt-radius-pill);
-  cursor: pointer;
-  margin-left: auto;
-  flex-shrink: 0;
-  transition: background 0.15s ease, color 0.15s ease;
+// # tag button — a text glyph in the same box as the icon buttons
+.shoutbox__tag-btn.btn {
+  font-size: 1.1rem;
+  font-weight: 700;
 }
 
-.shoutbox-side__follow:hover:not(:disabled) {
-  filter: brightness(1.1);
+.shoutbox__file-input {
+  display: none;
 }
 
-.shoutbox-side__follow:disabled {
-  opacity: 0.6;
-}
-
-.shoutbox-side__follow.is-following {
-  background: transparent;
-  color: var(--tertiary);
-}
-
-.shoutbox-side__count {
-  margin-left: auto;
-  font-size: var(--font-down-2);
-  color: var(--primary-medium);
-  white-space: nowrap;
-}
-
-.shoutbox-side__text {
-  color: var(--primary-medium);
-  font-size: var(--font-0);
-  line-height: var(--line-height-medium);
-  margin: 0;
-}
-
-// De-card the page variant: no frame at all — just the feed sitting
-// directly on the page surface. Transparent (not surface-raised): on the
-// OLED dark palettes the raised tone is a shade lighter than the page and
-// read as a stray rectangle behind every card.
-.shoutbox--page {
-  border: none;
-  border-radius: 0;
-  background: transparent;
-}
-
-.shoutbox--page .shoutbox__head {
-  position: sticky;
-  top: var(--header-offset, 4em);
-  z-index: z("dropdown") - 2;
-  background: var(--jt-surface-raised, var(--secondary));
-  padding: 0.85em 1em;
-  border-bottom: 1px solid var(--shoutbox-border);
-}
-
-.shoutbox--page .shoutbox__title {
-  font-size: var(--font-up-2);
-}
-
-// Composer on top, memos-style: avatar, borderless input, hairline bar.
-.shoutbox--page .shoutbox__foot {
-  border-top: none;
-  border-bottom: 1px solid var(--shoutbox-border);
-  padding: 0.75em 1em 0.5em;
-}
-
-// Popovers drop downward from the composer on the page variant.
-.shoutbox--page .shoutbox__emoji-pop,
-.shoutbox--page .shoutbox__mention-pop {
-  bottom: auto;
-  top: 0.4em;
-}
-
-
-
-// ── lightbox (in-page image viewer) ──
-.shoutbox__lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 1200;
-  background: rgba(0, 0, 0, 0.88);
+.shoutbox__composer-actions {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding: 2em;
+  flex-shrink: 0;
+  gap: var(--space-2);
+
+  // belt-and-braces: keep the Post button pinned to the right even if a theme
+  // rule ever changes the bar's justify-content
+  margin-left: auto;
+}
+
+// Post / Save / Follow are core's primary button (.btn.btn-primary, set in
+// the JS): the theme maps it to the accent, the control radius and its own
+// hover / focus / disabled rules.
+.shoutbox__send.btn {
+  flex-shrink: 0;
+}
+
+// X-style pending image previews: text above, image tiles below. One image is
+// a full-width tile (capped height); several are square tiles in a grid.
+.shoutbox__attachments {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--space-2);
+  padding: 0;
+  background: none;
+  border: 0;
+
+  // display:grid would override the hidden attribute — keep it honest
+  &[hidden] {
+    display: none;
+  }
+
+  &[data-count="1"] {
+    grid-template-columns: 1fr;
+  }
+}
+
+// ── 6. message card ──────────────────────────────────────────────────────────
+// Rows carry the theme's own card anatomy classes (jt-card + jt-card__meta /
+// __flags / __foot / __stat), so the theme's jt-cards.scss styles the inner
+// parts. This block adds the card chrome — which lives on .topic-list-item in
+// the theme — and the board's own layout on top.
+.shoutbox__item.jt-card {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  cursor: pointer;
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    border-color var(--shoutbox-motion),
+    background-color var(--shoutbox-motion),
+    box-shadow var(--shoutbox-motion),
+    scale var(--shoutbox-motion-spring);
+
+  // hover is a tint plus a stronger hairline — never a lift
+  &:hover {
+    border-color: var(--shoutbox-border-strong);
+    background: var(--shoutbox-hover);
+  }
+
+  // press: the whole card gives 3%, fast in, and springs back on release.
+  // Not while a control inside the card is the thing being pressed.
+  &:active:not(
+      :has(:is(a, button, input, label, textarea, [role="button"]):active)
+    ) {
+    scale: 0.97;
+    background: var(--shoutbox-active);
+    transition:
+      border-color var(--shoutbox-motion),
+      background-color var(--shoutbox-motion),
+      box-shadow var(--shoutbox-motion),
+      scale var(--shoutbox-motion-press);
+  }
+
+  // keeps the shrunken edge clickable while the card is pressed
+  &:active::after {
+    content: "";
+    position: absolute;
+    inset: -2%;
+    z-index: -1;
+  }
+
+  // keyboard focus anywhere inside — the name, the permalink, a stat button
+  &:focus-within {
+    border-color: var(--shoutbox-subtle);
+  }
+
+  // pinned messages sit on the sunken surface, hover included
+  &.shoutbox__item--pinned {
+    background: var(--shoutbox-surface-sunken);
+  }
+
+  // the row menu button fades in with the pointer / keyboard focus; the
+  // theme's own (hover: none) rule keeps it permanent on touch
+  &:hover .jt-card__peek,
+  &:focus-within .jt-card__peek {
+    opacity: 1;
+  }
+
+  // a row open in the in-place editor is a field: the theme's focus recipe
+  // (subtle border, 3px halo), no pointer affordance, no stats strip
+  &.shoutbox__item--editing {
+    cursor: default;
+    border-color: var(--shoutbox-subtle);
+    box-shadow: 0 0 0 3px var(--shoutbox-glow);
+
+    > .shoutbox__foot {
+      display: none;
+    }
+  }
+}
+
+// X-style card anatomy: the avatar is its own left column, the name row and
+// the content align beside it, the stats strip spans the full card below.
+.shoutbox__card-main {
+  display: grid;
+  grid-template-columns: 2.5em minmax(0, 1fr);
+  align-items: flex-start;
+  gap: var(--space-half) var(--space-3);
+}
+
+.shoutbox__author-avatar,
+.shoutbox-detail__avatar {
+  flex-shrink: 0;
+  object-fit: cover;
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-avatar);
+}
+
+.shoutbox__author-avatar {
+  width: 2.5em;
+  height: 2.5em;
+}
+
+// anchors the editor's popovers and the row menu
+.shoutbox__card-main-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+
+  > .jt-card__meta {
+    position: relative;
+    flex-wrap: nowrap;
+  }
+}
+
+.shoutbox__author {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+// the name row: 600 for the name (the theme's name weight), a muted handle
+// beside it, both at body size and one line tall
+.shoutbox__author .shoutbox__name,
+.shoutbox__author .shoutbox__handle {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-body);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--shoutbox-motion);
+}
+
+.shoutbox__author .shoutbox__name {
+  font-weight: 600;
+  color: var(--shoutbox-text);
+}
+
+.shoutbox__author .shoutbox__handle {
+  color: var(--shoutbox-muted);
+}
+
+.shoutbox__author :is(.shoutbox__name, .shoutbox__handle):hover,
+.shoutbox__author :is(.shoutbox__name, .shoutbox__handle):focus-visible {
+  color: var(--shoutbox-text);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.shoutbox__text {
+  margin-top: var(--space-half);
+  color: var(--shoutbox-text);
+  font-size: var(--shoutbox-text-md);
+  letter-spacing: var(--shoutbox-tracking-body);
+  line-height: var(--shoutbox-leading);
+  overflow-wrap: anywhere;
+}
+
+// the panel previews each message in three lines (the theme's excerpt clamp)
+.shoutbox--panel .shoutbox__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+// stats strip: comment / like / views / time in uniform slots, right-aligned.
+// Same typography as the theme's topic-card stats row (sm, tabular, muted)
+.shoutbox__item > .shoutbox__foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+
+  // the first slot starts exactly where the content column starts (avatar
+  // 2.5em + gap 0.75em of the card font = the root font, hence rem). rem,
+  // not em: this element's own font is the smaller stats font
+  margin: 0 0 0 3.25rem;
+  padding: 0 var(--space-4) var(--space-2) 0;
+  font-size: var(--shoutbox-text-sm);
+  color: var(--shoutbox-muted);
+  font-variant-numeric: tabular-nums;
+
+  .number {
+    font-size: inherit;
+  }
+
+  .shoutbox__stat-btn {
+    // a bare <button> keeps the browser's 6px side padding while the span
+    // stats have none — that pushed the reply/like icons off their slots
+    width: var(--shoutbox-stat);
+    align-self: stretch;
+    justify-content: flex-start;
+    gap: 0.3em;
+    padding: 0;
+  }
+}
+
+// The stats themselves. Spans and buttons alike never carry a fill; the two
+// interactive ones (reply, like) and the permalink take the theme's hover
+// tint, like every other control.
+.shoutbox__stat-btn {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  text-decoration: none;
+}
+
+:is(button, a).shoutbox__stat-btn {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    color var(--shoutbox-motion),
+    background-color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-text);
+    background: var(--shoutbox-hover);
+
+    .d-icon {
+      color: inherit;
+    }
+  }
+}
+
+.shoutbox__like.is-liked {
+  color: var(--shoutbox-accent);
+
+  .d-icon {
+    color: inherit;
+  }
+}
+
+// ── 7. menu and popovers ─────────────────────────────────────────────────────
+// Every floating layer is the theme's menu surface (raised, hairline, card
+// radius, menu shadow) and it drops in with core's float-down — or rises with
+// float-up when it opens above its trigger, like core's own menus by
+// placement. The theme's global reduced-motion rule collapses both to
+// nothing.
+
+// the row menu, under its ⋯ button (the meta row is its positioned ancestor)
+.shoutbox__menu {
+  @include shoutbox-float;
+  position: absolute;
+  z-index: z("dropdown") + 2;
+  top: 100%;
+  right: 0;
+  min-width: 12rem;
+  padding: var(--space-1);
+  animation: float-down 250ms ease;
+
+  &.is-closing {
+    animation: dissolve-up 125ms ease forwards;
+  }
+}
+
+.shoutbox__menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  font-size: var(--shoutbox-text-md);
+  letter-spacing: var(--shoutbox-tracking-ui);
+  color: var(--shoutbox-text);
+  text-align: left;
+  white-space: nowrap;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
+  cursor: pointer;
+  transition: background-color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--shoutbox-hover);
+  }
+
+  &.is-danger {
+    color: var(--danger);
+
+    &:hover,
+    &:focus-visible {
+      background: var(--danger-low);
+    }
+  }
+}
+
+.shoutbox__reply-emoji,
+.shoutbox__tag-pop,
+.shoutbox__mention-pop {
+  @include shoutbox-float;
+  position: absolute;
+  z-index: 5;
+  padding: var(--space-1);
+  animation: float-up 250ms ease;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+// the composer popovers open upward from the toolbar, from wherever their
+// host — the composer column, position: relative on every compose surface —
+// sits
+.shoutbox__reply-emoji,
+.shoutbox__tag-pop {
+  bottom: 3em;
+  left: 0;
+  max-height: 12em;
+
+  @include shoutbox-scroll;
+}
+
+// emoji picker: a grid of icon buttons
+.shoutbox__reply-emoji {
+  display: grid;
+  grid-template-columns: repeat(6, var(--shoutbox-tool));
+  gap: var(--space-half);
+}
+
+.shoutbox__emoji-option.btn {
+  display: grid;
+  place-items: center;
+  width: var(--shoutbox-tool);
+  height: var(--shoutbox-tool);
+  min-height: 0;
+  padding: 0;
 
   img {
-    max-width: 92vw;
-    max-height: 88vh;
-    border-radius: var(--jt-radius-sm);
-    object-fit: contain;
-    box-shadow: 0 0.5em 2em rgba(0, 0, 0, 0.6);
+    width: 1.375rem;
+    height: 1.375rem;
   }
 }
 
-.shoutbox__lightbox-count {
-  position: absolute;
-  bottom: 1.2em;
-  left: 50%;
-  transform: translateX(-50%);
-  color: rgba(255, 255, 255, 0.85);
-  font-size: var(--font-0);
-  letter-spacing: 0.05em;
+// # tag suggestions
+.shoutbox__tag-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 11em;
+  max-width: calc(100% - var(--space-4));
 }
 
-.shoutbox__lightbox-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
+.shoutbox__tag-option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-text);
+  text-align: left;
   appearance: none;
-  border: none;
-  width: 2.6em;
-  height: 2.6em;
-  border-radius: var(--jt-radius-pill);
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 1.4em;
-  line-height: 1;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 0.15em;
+  transition: background-color var(--shoutbox-motion);
 
-  &:hover {
-    background: rgba(0, 0, 0, 0.8);
-  }
-
-  &--prev {
-    left: 1em;
-  }
-
-  &--next {
-    right: 1em;
+  &:hover,
+  &.is-active {
+    background: var(--shoutbox-hover);
   }
 }
 
-.shoutbox__lightbox-close {
-  position: absolute;
-  top: 1em;
-  right: 1em;
+.shoutbox__tag-count {
+  font-size: var(--shoutbox-text-xs);
+  color: var(--shoutbox-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+// @-mention autocomplete. Its zero-height wrap sits right under the composer,
+// so on the page variant the list drops downward from there.
+.shoutbox__popovers {
+  position: relative;
+  height: 0;
+}
+
+.shoutbox__popovers .shoutbox__mention-pop {
+  right: var(--space-3);
+  bottom: 4em;
+  left: 3.2em;
+  z-index: z("dropdown") + 1;
+  overflow: hidden;
+}
+
+.shoutbox--page .shoutbox__popovers .shoutbox__mention-pop {
+  top: var(--space-2);
+  bottom: auto;
+  animation: float-down 250ms ease;
+}
+
+.shoutbox__mention-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-text);
+  text-align: left;
   appearance: none;
-  border: none;
-  width: 2.4em;
-  height: 2.4em;
-  border-radius: var(--jt-radius-pill);
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
   cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  transition: background-color var(--shoutbox-motion);
 
-  &:hover {
-    background: rgba(0, 0, 0, 0.8);
+  &:hover,
+  &.is-active {
+    background: var(--shoutbox-hover);
+  }
+
+  img {
+    flex-shrink: 0;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: var(--shoutbox-radius-avatar);
+  }
+
+  > span {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+
+    b {
+      font-size: var(--shoutbox-text-md);
+      font-weight: 600;
+    }
+
+    small {
+      overflow: hidden;
+      font-size: var(--shoutbox-text-xs);
+      color: var(--shoutbox-muted);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   }
 }
 
-// image previews that open the lightbox
-.shoutbox__att-preview.is-viewable {
-  cursor: zoom-in;
+// ── 8. in-place editor ───────────────────────────────────────────────────────
+// The row itself turns into the editor (textarea, image tiles, toolbar,
+// Cancel / Save). The card's editing state lives in section 6.
+.shoutbox__body--editing {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-half);
 }
 
-// ── reply modal (X-style, opens from the comment stat) ──
+.shoutbox__edit-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+// ── 9. reply dialog ──────────────────────────────────────────────────────────
+// A core-style modal: a dimmed backdrop (core's fade to 60% black) under a
+// raised card with the dialog radius and shadow, scaling in and out with
+// core's own keyframes and timing. Under 40rem it is what core's and the
+// theme's modals are there — a bottom sheet: flush with the bottom edge, full
+// width, 85dvh at most, sliding up and down (section 14).
+//
+// The backdrop is a ::before so the dialog, its child, is not dimmed with it;
+// a click on it targets the overlay itself, which is what closes the dialog.
 .shoutbox__reply-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1000;
-  background: rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(2px);
+  z-index: 1000; // core's header layer; later in the DOM, so above it
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 1em;
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: #000;
+    animation: fade 0.3s ease forwards;
+  }
+
+  &.is-exiting::before {
+    animation: backdrop-fade-out 250ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  }
 }
 
 .shoutbox__reply {
   position: relative;
-  width: 100%;
-  max-width: 36em;
   display: flex;
   flex-direction: column;
+
   // spare height (a popover's min-height, see below) falls above the thread,
   // so the composer keeps its place on the dialog's bottom edge
   justify-content: flex-end;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-lg);
+  width: 100%;
+  max-width: 36em;
   padding: 1.15em 1.3em 1.2em;
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-xl);
+  box-shadow: var(--shoutbox-shadow-modal);
+  animation: modal-enter-desktop 250ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  .shoutbox__reply-overlay.is-exiting & {
+    animation: modal-exit-desktop 250ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+  }
 }
 
-// the dialog is a fixed frame — the thread inside is what scrolls, so the
+// The dialog is a fixed frame — the thread inside is what scrolls, so the
 // corner × can simply be absolute (a child of a scrolling box scrolls away
 // with it) and the composer can pin itself to the thread's bottom edge.
-// (0,2,0) on purpose: the theme layer repeats the dialog's phone rule
-// (max-height / overflow-y: auto) AFTER this sheet, so the frame has to
+// (0,2,0) on purpose: the legacy theme component repeats the dialog's phone
+// rule (max-height / overflow-y: auto) AFTER this sheet, so the frame has to
 // out-rank it at every width. max-height is content-box on this box: the
-// dialog's own padding and border come off it, so the whole card stays
-// within 85dvh on short screens
+// dialog's own padding and border come off it, so the whole card stays within
+// 85dvh on short screens.
 .shoutbox__reply-overlay .shoutbox__reply {
+  height: auto;
   max-height: calc(85dvh - 2.35em - 2px);
   overflow: hidden;
 }
 
 // corner ×: its icon sits in the same right inset as the publish arrow below.
-// Painted in the dialog's own surface — the thread scrolls underneath it
+// Painted in the dialog's own surface — the thread scrolls underneath it.
 .shoutbox__reply .shoutbox__reply-close {
   position: absolute;
+
   // level with the parent's name row: that line box starts at the dialog's
   // top padding + the thread's top margin (1.15em + 0.4em) and is one line
   // (1.55em) tall — the button is centred on it
   top: calc(1.15em + 0.4em + (1.55em - 2.125em) / 2);
   right: 1.3em;
   z-index: 2;
-  width: 2.125em;
-  height: 2.125em;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  appearance: none;
-  border: none;
-  background: var(--jt-surface-raised, var(--secondary));
-  color: var(--shoutbox-muted);
-  font: inherit;
-  cursor: pointer;
-  border-radius: var(--jt-radius-pill, var(--shoutbox-radius-pill));
+  width: 2.125em;
+  height: 2.125em;
+  padding: 0;
+  background: var(--shoutbox-surface-raised);
+  border: 0;
+  border-radius: var(--shoutbox-radius-pill);
 
   .d-icon {
     width: 1.15em;
     height: 1.15em;
-  }
-
-  &:hover {
-    color: var(--shoutbox-accent);
-    background: var(--shoutbox-hover);
   }
 }
 
 .shoutbox__reply-thread {
   display: grid;
   grid-template-columns: 2.5em minmax(0, 1fr);
+
   // air between the avatar rail and the name/content column (X)
   column-gap: 1em;
-  margin-top: 0.4em;
+
   // the dialog's scroll region: it reaches into the dialog's right padding
   // so the composer's toolbar runs edge to edge, and the padding goes back
   // inside for the message text. min-height 0 lets a flex item shrink to the
   // dialog's max-height
-  margin-right: -1.3em;
-  padding-right: 1.3em;
   min-height: 0;
+  margin: 0.4em -1.3em 0 0;
+  padding-right: 1.3em;
   overflow-y: auto;
+
   // the composer's right edge sits flush on the scrollport edge, and layout
   // rounding can push it a fraction of a pixel past it — which would summon a
   // horizontal scrollbar under the composer
   overflow-x: clip;
+
   // no scrollbar of its own: a space-taking (classic) one appears only once
   // the thread overflows, and would then nudge the composer — and with it the
   // publish arrow — off the corner ×'s axis. The text cut off at the
   // composer's top edge is the scroll cue
-  scrollbar-width: none;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
+  @include shoutbox-no-bar;
 }
 
-// the two avatars share one vertical axis; the lineage line fills whatever
-// space the right column leaves between them
+// the rail is the first grid row only (the parent message's row), so the
+// lineage line ends where that message does — at the top of the composer,
+// the second row — however tall the composer grows
 .shoutbox__reply-rail {
+  grid-row: 1;
+  grid-column: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
+  min-height: 0;
 }
 
-.shoutbox__reply-rail .shoutbox__reply-avatar {
+.shoutbox__reply-avatar,
+.shoutbox__reply-my-avatar {
+  flex-shrink: 0;
+  border-radius: var(--shoutbox-radius-avatar);
+}
+
+.shoutbox__reply-avatar {
   width: 2.5em;
   height: 2.5em;
-  flex-shrink: 0;
 }
 
 .shoutbox__reply-line {
   flex: 1 1 auto;
   width: 2px;
   min-height: 1.5em;
-  // the lineage line ends at the reply avatar — it must not run beside the
-  // compose bar now that the compose is pulled onto the avatar axis
-  margin-bottom: 5.25em;
+  background: var(--shoutbox-border);
+}
+
+// (0,2,0): the theme bridge shortens the line from below — a fixed gap for a
+// time the composer sat in the content column — and it loads before this
+// sheet, so only specificity out-ranks it
+.shoutbox__reply .shoutbox__reply-line {
   margin: 3px 0;
-  background: var(--jt-border, var(--primary-low));
 }
 
 .shoutbox__reply-main {
-  min-width: 0;
+  grid-row: 1;
+  grid-column: 2;
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
-
-
-.shoutbox__reply-avatar,
-.shoutbox__reply-my-avatar {
-  width: 2.4em;
-  height: 2.4em;
-  border-radius: var(--jt-radius-avatar);
-  flex-shrink: 0;
-}
-
+// the parent message
 .shoutbox__reply-who {
   display: flex;
   align-items: baseline;
-  gap: 0.5em;
   flex-wrap: nowrap;
+  gap: var(--space-2);
   min-width: 0;
+
   // keeps the name row clear of the corner ×
   padding-right: 2.6em;
+
+  // the corner ×'s position is measured against this one-line row
+  line-height: 1.55;
 }
 
 .shoutbox__reply-name {
-  font-weight: 800;
+  font-weight: 600;
   color: var(--shoutbox-text);
   text-decoration: none;
 
-  &:hover {
+  &:hover,
+  &:focus-visible {
     text-decoration: underline;
+    text-underline-offset: 0.15em;
   }
 }
 
-.shoutbox__reply-handle,
-.shoutbox__reply-time {
+.shoutbox__reply-handle {
   color: var(--shoutbox-muted);
-  font-size: var(--font-0);
+}
+
+.shoutbox__reply-time {
+  color: var(--shoutbox-subtle);
 }
 
 .shoutbox__reply-content {
-  margin-top: 0.65em;
+  margin-top: var(--space-2);
   color: var(--shoutbox-text);
-  line-height: var(--line-height-large, 1.55);
+  font-size: var(--shoutbox-text-reading);
+  line-height: var(--shoutbox-leading);
   overflow-wrap: anywhere;
 }
 
 .shoutbox__replying-to {
-  margin-top: 1em;
-  font-size: var(--font-0);
+  margin-top: var(--space-3);
+  font-size: var(--shoutbox-text-md);
   color: var(--shoutbox-muted);
 }
 
-.shoutbox__reply-compose {
-  // X-style compose: my avatar rides the parent's avatar axis (the rail
-  // column), the toolbar bar spans the full card width with the publish
-  // arrow at its right end — pulls left out of the content column to reach
-  // the rail
-  margin-left: -3.5em;
-  margin-right: -1.3em;
-  margin-top: 1.15em;
+// X-style compose: my avatar rides the parent's avatar axis (the rail
+// column), the toolbar bar spans the full card width with the publish arrow
+// at its right end. The compose is the thread's second row, across both
+// columns — the same two columns the rail and the message sit in — so the
+// avatar lands on the axis by the grid itself, and the rail (row 1) stops
+// above it. The right margin cancels the thread's right padding: the bar runs
+// edge to edge.
+// (0,2,0) matches the theme bridge's copy of this rule, which still pulls the
+// compose 3.5em to the left for a time it sat inside the content column
+.shoutbox__reply .shoutbox__reply-compose {
+  position: relative;
+  grid-area: 2 / 1 / auto / -1;
   display: grid;
   grid-template-columns: 2.5em minmax(0, 1fr);
   column-gap: 1em;
-  position: relative;
+  margin: 1.15em -1.3em 0 0;
+
+  // lineage line bridging the parent card and the compose avatar
+  &::before {
+    content: "";
+    position: absolute;
+    top: -1.15em;
+    left: calc(1.25em - 1px);
+    width: 2px;
+    height: 1.15em;
+    background: var(--shoutbox-border);
+  }
 }
 
 // pinned composer: the compose is the last block inside the scrolling thread
@@ -1297,173 +1304,85 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
+
   // covers the message text passing underneath
-  background: var(--jt-surface-raised, var(--secondary));
+  background: var(--shoutbox-surface-raised);
 }
 
+// inside the dialog the column flattens: the input and the bar become direct
+// grid items of the compose. (0,2,0) out-ranks the legacy theme component's
+// unscoped phone copy of the same rule; the detail page's compose keeps the
+// column a real box (section 12).
 .shoutbox__reply .shoutbox__reply-col {
   display: contents;
 }
 
+.shoutbox__reply-col {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
 .shoutbox__reply-compose .shoutbox__reply-my-avatar {
-  grid-column: 1;
   grid-row: 1;
+  grid-column: 1;
+  align-self: start;
   width: 2.5em;
   height: 2.5em;
-  align-self: start;
   margin-top: 0.3em;
 }
 
 .shoutbox__reply-compose .shoutbox__reply-input {
-  grid-column: 2;
   grid-row: 1;
+  grid-column: 2;
   align-self: center;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
 }
 
 .shoutbox__reply-compose .shoutbox__reply-bar {
-  grid-column: 1 / -1;
   grid-row: 2;
-  margin-top: 0.4em;
+  grid-column: 1 / -1;
   flex-wrap: wrap;
-}
-
-.shoutbox__reply-compose .shoutbox__reply-my-avatar {
-  width: 2.5em;
-  height: 2.5em;
-  flex-shrink: 0;
-}
-
-.shoutbox__reply-col {
-  flex: 1;
-  min-width: 0;
-  position: relative;
-}
-
-.shoutbox__reply-input {
-  width: 100%;
-  background: transparent;
-  border: none;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-  line-height: var(--line-height-medium);
-  padding: 0.45em 0;
-  resize: none;
-  min-height: 2.6em;
-  max-height: 10em;
-
-  &:focus {
-    outline: none;
-  }
-
-  &::placeholder {
-    color: var(--shoutbox-muted);
-  }
+  margin-top: var(--space-2);
 }
 
 .shoutbox__reply-bar {
   display: flex;
   align-items: center;
-  gap: 0.5em;
-  margin-top: 0.55em;
-}
-
-.shoutbox__reply-icons,
-.shoutbox__edit-bar .shoutbox__reply-icons {
-  display: flex;
-  align-items: center;
-  gap: 0.1em;
-  // narrow screens: the icon strip scrolls, the actions stay pinned
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
-
-  > * {
-    flex-shrink: 0;
-  }
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
 
 // publish arrow: closes the toolbar row from the right, in the same box as
-// the toolbar buttons beside it — the filled glyph is the row's accent. The
-// right margin puts its icon as far from the edge as the row's first icon,
-// so the two ends of the row mirror each other
-.shoutbox__reply .shoutbox__reply-bar .shoutbox__reply-send {
+// the toolbar buttons beside it. The right margin puts its icon as far from
+// the edge as the row's first icon, so the two ends of the row mirror each
+// other
+.shoutbox__reply-bar .shoutbox__reply-send {
   flex: 0 0 auto;
-  margin: 0 1.3em 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-text);
-  font: inherit;
   width: 2.125em;
   height: 2.125em;
+  min-height: 0;
+  margin: 0 1.3em 0 auto;
   padding: 0;
-  border-radius: var(--jt-radius-sm, 0.5em);
-  cursor: pointer;
+  color: var(--shoutbox-text);
+  border: 0;
+  border-radius: var(--shoutbox-radius-sm);
 
   .d-icon {
     width: 1.2em;
     height: 1.2em;
-    fill: currentColor;
-  }
-
-  &:hover {
-    background: var(--shoutbox-hover);
-  }
-
-  &:disabled {
-    opacity: 0.35;
-    cursor: default;
+    fill: currentcolor;
   }
 
   &.is-posting {
     opacity: 0.5;
+    pointer-events: none;
   }
 }
 
-
-.shoutbox__reply-emoji {
-  position: absolute;
-  bottom: 3em;
-  left: 0;
-  z-index: 5;
-  background: var(--jt-surface-raised, var(--secondary));
-  border: 1px solid var(--jt-border, var(--primary-low));
-  border-radius: var(--jt-radius-sm, 0.5em);
-  padding: 0.4em;
-  box-shadow: var(--jt-shadow-modal);
-
-  &[hidden] {
-    display: none;
-  }
-}
-
-.shoutbox__reply-emoji {
-  display: grid;
-  grid-template-columns: repeat(6, 2.2em);
-  gap: 0.2em;
-  max-height: 12em;
-  overflow-y: auto;
-
-  .shoutbox__emoji-option {
-    width: 2em;
-    height: 2em;
-    cursor: pointer;
-  }
-}
-
-// the reply modal's popovers hang off the dialog itself, not off the composer
+// The dialog's popovers hang off the dialog itself, not off the composer
 // inside the scrolling thread — the thread would clip them whenever it is
 // shorter than a popover (short parent message, small screen). Same spot
 // relative to the composer as on every other surface: 3em above its bottom
@@ -1471,8 +1390,10 @@
 // starting where the composer starts
 .shoutbox__reply > .shoutbox__reply-emoji,
 .shoutbox__reply > .shoutbox__tag-pop {
+  right: auto;
   bottom: 4.2em;
   left: 1.3em;
+  max-width: calc(100% - 2.6em);
 }
 
 // a popover reaches 12em + its own padding above that anchor, so a dialog
@@ -1487,1190 +1408,163 @@
   min-height: 18.5375em;
 }
 
-// phone: floating centered card (desktop reply modal style, per user
-// preference over the earlier full-screen takeover) — the card floats over
-// the dimmed page; the corner × and the toolbar's publish arrow close it
-@media (width < 40em) {
-  .shoutbox__reply-overlay {
-    padding: 1em;
-    align-items: center;
-  }
-
-  // (the dialog's height cap and clipping live in the (0,2,0) rule above and
-  // hold at every width — an unscoped copy here only lost to the theme
-  // layer's phone rule)
-
-  // X-style reply compose: the avatar rides the parent's avatar axis, the
-  // bar runs the full card width (顶格)
-  .shoutbox__reply-compose {
-    padding-bottom: 0;
-    margin-left: -3.5em;
-    margin-right: -1.3em;
-    display: grid;
-    grid-template-columns: 2.5em minmax(0, 1fr);
-    column-gap: 1em;
-    position: relative;
-  }
-
-  // (the column's display: contents and the bar's grid placement live in
-  // the scoped rules above and apply at every width — unscoped copies here
-  // also flattened the detail page's compose, which reuses both classes)
-
-  .shoutbox__reply-my-avatar {
-    grid-column: 1;
-    grid-row: 1;
-    width: 2.5em;
-    height: 2.5em;
-    align-self: start;
-    margin-top: 0.3em;
-  }
-
-  .shoutbox__reply-input {
-    grid-column: 2;
-    grid-row: 1;
-    align-self: center;
-    background: var(--jt-surface-raised, var(--secondary));
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-  }
-
-  // lineage line bridging the parent card and the compose avatar
-  .shoutbox__reply-compose::before {
-    content: "";
-    position: absolute;
-    left: calc(1.25em - 1px);
-    top: -1.15em;
-    height: 1.15em;
-    width: 2px;
-    background: var(--jt-border, var(--primary-low));
-  }
-
-  .shoutbox__reply-card {
-    overflow-y: visible;
-  }
-}
-
-// ── detail page (/shoutbox/m/:id) — X post-detail layout ──
-// the detail host element doubles as the two-column grid (same as the feed
-// page) — main column + sidebar
-.shoutbox-detail-wrap {
-  min-height: 60dvh;
-}
-
-.shoutbox-detail {
+// ── 10. lightbox and message media ───────────────────────────────────────────
+// Full-page image viewer: the image centred on a heavily dimmed page, album
+// arrows and a close button. Same anatomy as the reply dialog — the dimmer
+// is a ::before, the layer's own tokens flip to white.
+.shoutbox__lightbox {
+  --shoutbox-text: #fff;
+  --shoutbox-muted: rgb(255 255 255 / 72%);
+  --shoutbox-focus: #fff;
+  position: fixed;
+  inset: 0;
+  z-index: 1200; // above the header (1000) and the phone tab bar
   display: flex;
-  flex-direction: column;
-}
-
-.shoutbox-detail__header {
-  display: flex;
-  align-items: center;
-  gap: 1em;
-  padding: 0.4em 0 0.6em;
-  border-bottom: 1px solid var(--jt-border, var(--primary-low));
-}
-
-.shoutbox-detail__back {
-  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.2em;
-  height: 2.2em;
-  border-radius: var(--jt-radius-pill);
-  color: var(--shoutbox-text);
-  text-decoration: none;
-
-  svg {
-    width: 1.1em;
-    height: 1.1em;
-  }
-
-  &:hover {
-    background: var(--shoutbox-hover);
-  }
-}
-
-.shoutbox-detail__heading {
-  font-weight: 800;
-  font-size: 1.15em;
-  color: var(--primary);
-}
-
-.shoutbox-detail__fail {
-  padding: 1em 0;
-}
-
-// parent message: borderless block with meta, big content, stats strip
-.shoutbox-detail__parent {
-  padding: 0.9em 0 0.8em;
-  border-bottom: 1px solid var(--jt-border, var(--primary-low));
-}
-
-.shoutbox-detail__meta {
-  display: flex;
-  align-items: center;
-  gap: 0.7em;
-}
-
-.shoutbox__card-main > .shoutbox-detail__avatar {
-  width: 2.5em;
-  height: 2.5em;
-}
-
-.shoutbox-detail__avatar {
-  border-radius: var(--jt-radius-avatar);
-  flex-shrink: 0;
-}
-
-.shoutbox-detail__who {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5em;
-  flex-wrap: wrap;
-  min-width: 0;
-  // anchors the ⁝ dropdown menu
-  position: relative;
-
-  .jt-card__peek {
-    margin-left: auto;
-    color: var(--shoutbox-muted);
-    // feed-card behavior: the menu button fades in when the pointer is over
-    // the message, always visible on touch (no hover) and for keyboard focus
-    opacity: 0;
-    transition: opacity 0.15s ease;
-  }
-
-  &:hover .jt-card__peek,
-  .jt-card__peek:focus-visible {
-    opacity: 1;
-  }
-
-  .shoutbox__menu {
-    top: 100%;
-    right: 0;
-  }
-}
-
-.shoutbox-detail__name {
-  font-weight: 800;
-  font-size: 1.05em;
-  color: var(--shoutbox-text);
-  text-decoration: none;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.shoutbox-detail__handle {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-}
-
-.shoutbox-detail__time {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
+  padding: var(--space-6);
 
   &::before {
-    content: "\00b7";
-    margin-right: 0.5em;
+    content: "";
+    position: absolute;
+    inset: 0;
+    background-color: #000;
+    animation: shoutbox-dim-in 250ms ease forwards;
+  }
+
+  &.is-exiting::before {
+    animation: shoutbox-dim-out 200ms ease forwards;
+  }
+
+  // the content sits above the dimmer; a click on the dimmer targets the
+  // overlay itself, which is what closes the viewer
+  > * {
+    position: relative;
+    z-index: 1;
   }
 }
 
-.shoutbox-detail__content {
-  margin-top: 0.6em;
-  font-size: 1.06em;
-  line-height: 1.5;
-  color: var(--shoutbox-text);
-  overflow-wrap: anywhere;
+.shoutbox__lightbox .shoutbox__lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--shoutbox-radius-sm);
+  animation: fadeIn 200ms ease both;
 }
 
-.shoutbox-detail__stats {
-  grid-column: 1 / -1;
-  // the first slot starts exactly where the content column starts (avatar
-  // 2.5em + gap 0.75em of the card font = the root font, hence rem)
-  margin-left: 3.25rem;
-  justify-content: flex-end;
-
-  .number {
-    font-size: inherit;
-  }
-
-  // the comment stat is a real button on the detail page — same look as the
-  // read-only spans, pointer + accent hover like the feed cards
-  .shoutbox__comment-stat {
-    appearance: none;
-    border: none;
-    background: none;
-    color: inherit;
-    font: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3em;
-    padding: 0;
-    cursor: pointer;
-
-    &:hover {
-      color: var(--shoutbox-accent);
-    }
-  }
-  display: flex;
-  // right-aligned like the feed cards' stats strip; uniform 3.4em slots
-  // (no gap) so the four icons sit at exactly equal intervals, matching
-  // the feed cards' foot columns
-  justify-content: flex-end;
-  gap: 0;
-  margin-top: 0.9em;
-  padding-top: 0.7em;
-  border-top: 1px solid var(--jt-border, var(--primary-low));
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-
-  .shoutbox-detail__stat {
-    width: 3.4em;
-    justify-content: flex-start;
-    // the same flex centering as the comment button beside it — laid out as
-    // plain inline content, the icon sat 1px above the button's
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .number {
-    margin-left: 0.3em;
-  }
-
-  svg {
-    width: 1em;
-    height: 1em;
-    vertical-align: -0.15em;
-  }
-
-  // the comment stat is a real button here — same look as the read-only
-  // spans, pointer + accent hover like the feed cards
-  .shoutbox__comment-stat {
-    appearance: none;
-    border: none;
-    background: none;
-    color: inherit;
-    font: inherit;
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3em;
-    padding: 0;
-    cursor: pointer;
-
-    &:hover {
-      color: var(--shoutbox-accent);
-    }
-  }
+.shoutbox__lightbox-close {
+  @include shoutbox-scrim-button(2.5rem);
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
 }
 
-@media (hover: none) {
-  .shoutbox-detail__who .jt-card__peek {
-    opacity: 1;
-  }
-}
+.shoutbox__lightbox-nav {
+  @include shoutbox-scrim-button(2.5rem);
+  position: absolute;
+  top: 50%;
+  translate: 0 -50%;
 
-// reply compose row (X "Post your reply"): viewer avatar + input + pill
-.shoutbox__detail-compose {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.7em;
-  padding: 0.8em 0;
-  margin-bottom: 1.25em;
-  border-bottom: 1px solid var(--jt-border, var(--primary-low));
-
-  // display:flex would override the hidden attribute (anon viewers / failed
-  // loads must not see the comment box)
   &[hidden] {
     display: none;
   }
-}
-
-.shoutbox__detail-compose-avatar {
-  width: 2.4em;
-  height: 2.4em;
-  border-radius: var(--jt-radius-avatar);
-  flex-shrink: 0;
-}
-
-.shoutbox__detail-compose .shoutbox__comment-input {
-  flex: 1;
-  min-width: 0;
-}
-
-.shoutbox__detail-compose .shoutbox__send {
-  font-size: var(--font-0);
-  padding: 0.35em 1.1em;
-  align-self: center;
-}
-
-// this row reuses the reply modal's column and bar classes, but here the
-// column must stay a real stacked box (input above the toolbar): the modal
-// flattens the same class, and unscoped copies of that rule still sit in a
-// theme component whose stylesheet loads after this one — the extra class
-// outranks them whatever the load order
-.shoutbox__detail-compose .shoutbox__reply-col {
-  display: block;
-}
-
-.shoutbox__detail-compose .shoutbox__reply-bar {
-  margin-top: 0.55em;
-  flex-wrap: nowrap;
-}
-
-
-.shoutbox__detail-reply-btn {
-  appearance: none;
-  border: none;
-  background: none;
-  color: var(--shoutbox-muted);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  padding: 0.1em;
-  margin-left: 0.55em;
-
-  svg {
-    width: 0.9em;
-    height: 0.9em;
-  }
-
-  &:hover {
-    color: var(--shoutbox-accent);
-  }
-}
-
-// level-2 replies (answers to a level-1 reply): indented under their
-// parent comment, the lineage line in the gutter on the parent-avatar axis
-// reaching up to the comment they answer (X style)
-.shoutbox__detail-children .shoutbox__reply-l2 {
-  margin-left: 2.2em;
-  position: relative;
-
-  &::before {
-    content: "";
-    position: absolute;
-    left: -0.95em;
-    top: -2.6em;
-    height: 2.6em;
-    width: 2px;
-    border-radius: 1px;
-    background: var(--jt-border, var(--primary-low));
-  }
-}
-
-// X-style "Show replies (N)" expander rows sitting between comment cards
-.shoutbox__detail-children .shoutbox__replies-more {
-  appearance: none;
-  background: none;
-  border: none;
-  margin: 0.15em 0 0.25em 2.2em;
-  padding: 0.2em 0;
-  display: block;
-  text-align: left;
-  color: var(--shoutbox-accent);
-  cursor: pointer;
-  font-size: var(--font-0);
-}
-
-// expanded branch container: a REAL box with a thread spine on the left.
-// The indent lives HERE in CSS on purpose — the JS-inline version of it was
-// silently dropped by a selective commit (GitHub Desktop hunk loss, three
-// strikes) while this file's rules deployed every single time. Nested
-// branches stack: each level adds its own 1.6em.
-.shoutbox__detail-children .shoutbox__replies-branch {
-  margin-left: 1.6em;
-  padding-left: 0.7em;
-  border-left: 2px solid var(--jt-border, var(--primary-low));
-
-  .shoutbox__reply-l2 {
-    margin-left: 0;
-
-    &::before {
-      display: none;
-    }
-  }
-
-  .shoutbox__replies-more {
-    margin-left: 0.25em;
-  }
-}
-
-// vertical rhythm between the conversation rows — they render as full
-// jt-cards, so the list and every expanded branch need explicit separation
-// (toggles sit in the same flow, keeping the rhythm even)
-.shoutbox__detail-children,
-.shoutbox__replies-branch {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75em;
-}
-
-// replies: hairline-separated rows, no cards
-.shoutbox__detail-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.shoutbox__detail-reply {
-  display: flex;
-  gap: 0.7em;
-  padding: 0.8em 0;
-  border-bottom: 1px solid var(--jt-border, var(--primary-low));
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
-.shoutbox__detail-reply-avatar {
-  width: 2.2em;
-  height: 2.2em;
-  border-radius: var(--jt-radius-avatar);
-  flex-shrink: 0;
-}
-
-.shoutbox__detail-reply-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.shoutbox__detail-reply-meta {
-  display: flex;
-  align-items: baseline;
-  gap: 0.5em;
-  font-size: var(--font-down-2);
-}
-
-.shoutbox__detail-reply-name {
-  font-weight: 700;
-  color: var(--shoutbox-text);
-  text-decoration: none;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.shoutbox__detail-reply-handle {
-  color: var(--shoutbox-muted);
-}
-
-.shoutbox__detail-reply-time {
-  margin-left: auto;
-  color: var(--shoutbox-muted);
-}
-
-.shoutbox__detail-reply-text {
-  margin-top: 0.15em;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-  line-height: var(--line-height-medium);
-  overflow-wrap: anywhere;
-}
-
-.shoutbox__detail-empty {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-  padding: 0.8em 0;
-}
-
-.shoutbox__comment-input {
-  resize: none;
-  min-height: 2.4em;
-  max-height: 10em;
-  padding: 0.35em 0;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-
-  &::placeholder {
-    color: var(--shoutbox-muted);
-  }
-
-  &:focus {
-    outline: none;
-  }
-}
-
-// Timeline rows: hairline separated, hover highlight, actions under content.
-.shoutbox--page .shoutbox__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-height: 40dvh;
-  height: auto;
-  overflow-y: visible;
-  padding: 0;
-}
-
-.shoutbox--page .shoutbox__item {
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
-.shoutbox--page .shoutbox__avatar {
-  width: 32px;
-  height: 32px;
-  grid-row: 1;
-  border-radius: var(--shoutbox-radius-avatar); // jt squircle
-  border: 1px solid var(--shoutbox-border);
-}
-
-.shoutbox--page .shoutbox__main {
-  grid-column: 2;
-  min-width: 0;
-}
-
-.shoutbox--page .shoutbox__meta-line {
-  font-size: var(--font-0);
-}
-
-.shoutbox--page .shoutbox__meta-actions .shoutbox__action {
-  font-size: var(--font-down-2);
-  padding: 0.2em 0.4em;
-}
-
-// on phones the five actions spread across the card instead
-@media (width < 48rem) {
-  .shoutbox--page .shoutbox__actions {
-    justify-content: space-between;
-  }
-}
-
-.shoutbox--page .shoutbox__action {
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--primary-medium);
-  cursor: pointer;
-  border-radius: var(--jt-radius-pill);
-  padding: 0.4em 0.8em;
-  font-size: var(--font-0);
-  line-height: 1.3;
-  transition: background 0.15s ease, color 0.15s ease;
-
-  &:hover {
-    background: var(--shoutbox-hover);
-    color: var(--shoutbox-accent);
-  }
-
-  &--delete:hover {
-    color: var(--danger);
-  }
-
-  &:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-}
-
-// ── narrow screens: the compose toolbar must fit the viewport ────────────────
-// (7 buttons + counter + Post overflow ~438px phones at desktop sizes)
-@media (max-width: 30em) {
-  .shoutbox__composer-btn {
-    width: 1.85em;
-    height: 1.85em;
-  }
-
-  // the reply modal's publish arrow shrinks with them
-  .shoutbox__reply .shoutbox__reply-bar .shoutbox__reply-send {
-    width: 1.85em;
-    height: 1.85em;
-  }
-
-  .shoutbox__composer-actions {
-    gap: 0.4em;
-  }
-
-  .shoutbox__send {
-    padding: 0.25em 0.75em;
-    font-size: var(--font-0);
-  }
-
-  .shoutbox__count {
-    font-size: var(--font-down-2);
-  }
-
-  .shoutbox__composer-row,
-  .shoutbox__detail-compose {
-    gap: 0.55em;
-  }
-
-  // stats strips spread evenly across the card on phones (feed cards,
-  // detail replies and the detail parent alike); ALL slots share one width
-  // so the icons sit at equal intervals on both stat class families
-  .shoutbox--page .shoutbox__item.jt-card .shoutbox__foot.jt-card__foot,
-  .shoutbox--panel .shoutbox__item .shoutbox__foot.jt-card__foot,
-  .shoutbox__detail-children .shoutbox__item .shoutbox__foot.jt-card__foot,
-  .shoutbox-detail__stats {
-    justify-content: space-between;
-
-    .shoutbox__stat-btn {
-      width: 3.4em;
-      justify-content: flex-start;
-    }
-
-    .shoutbox-detail__stat {
-      width: 3.4em;
-      justify-content: flex-start;
-    }
-  }
-
-  // the composer card's theme padding (12/16px) reads too wide on phones
-  .shoutbox--page > .shoutbox__foot.jt-card__foot {
-    padding: 0.55em 0.7em;
-  }
-
-  .shoutbox__item.jt-card {
-    padding: 0.6em 0.75em;
-  }
-
-  // media stays INSIDE the card on phones — the edge-to-edge breakout was
-  // rejected by the user (images read as exceeding the card bounds)
-  .shoutbox__media {
-    margin: 0.45em 0;
-  }
-
-  // media option 1: full-width slides at natural aspect — no slivers, no
-  // letterbox bands; the container height follows the current image (JS)
-  .shoutbox__media-track {
-    gap: 0;
-    align-items: flex-start;
-    overflow-y: hidden;
-    transition: height 0.25s ease;
-  }
-
-  .shoutbox__media-slide {
-    flex: 0 0 100%;
-    max-width: 100%;
-  }
-
-  .shoutbox__media--carousel .shoutbox__image {
-    height: auto;
-    width: 100%;
-    max-width: 100%;
-  }
-
-  .shoutbox__media-nav {
-    display: none; // swipe only on phones (X mobile)
-  }
-}
-
-  // the page grid's desktop top margin (1em) stacks with the main outlet's
-  // own 20px padding into a big gap under the header on phones — drop ours
-  .shoutbox-page-grid {
-    margin-top: 0;
-  }
-
-// ── mobile ───────────────────────────────────────────────────────────────────
-.mobile-view {
-  .shoutbox-home-panel {
-    margin: 0.75em 0.5em;
-  }
-
-  // 200px cap is for the panel variant only — the full page keeps its
-  // dvh-based height so it fills the screen instead of collapsing to half.
-  .shoutbox--panel .shoutbox__list {
-    height: 200px;
-  }
-
-  .shoutbox__emoji-pop {
-    grid-template-columns: repeat(6, 2em);
-  }
-}
-
-// ── memos-style additions (dual name, row menu, quote, pills) ────────────────
-.shoutbox__handle {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-
-  &:hover {
-    text-decoration: none;
-    color: var(--shoutbox-accent);
-  }
-}
-
-.shoutbox__dot {
-  color: var(--shoutbox-muted);
-}
-
-.shoutbox__meta-actions {
-  position: relative;
-}
-
-.shoutbox__menu-btn {
-  color: var(--shoutbox-muted);
 
   .d-icon {
-    width: 1em;
-    height: 1em;
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  &--prev {
+    left: var(--space-4);
+  }
+
+  &--next {
+    right: var(--space-4);
   }
 }
 
-.shoutbox__menu {
+.shoutbox__lightbox-count {
   position: absolute;
-  top: 2em;
-  right: var(--space-3);
-  z-index: z("dropdown") + 2;
-  min-width: 10em;
-  background: var(--shoutbox-surface);
-  border: 1px solid var(--shoutbox-border);
-  border-radius: var(--jt-radius-md, 0.5em);
-  box-shadow: var(--jt-shadow-menu);
-  padding: 0.3em;
-}
-
-.shoutbox__menu-item {
-  display: block;
-  width: 100%;
-  text-align: left;
-  appearance: none;
-  border: none;
-  background: transparent;
-  color: var(--shoutbox-text);
-  cursor: pointer;
-  padding: 0.5em 0.7em;
-  border-radius: var(--jt-radius-control, 0.4em);
-  font-size: var(--font-0);
-  white-space: nowrap;
-
-  &:hover {
-    background: var(--shoutbox-hover);
-  }
-
-  &.is-danger {
-    color: var(--danger);
-  }
-}
-
-.shoutbox__quote {
-  border-left: 3px solid var(--shoutbox-accent);
-  background: var(--jt-surface-sunken, var(--primary-very-low));
-  border-radius: var(--jt-radius-sm, 0.4em);
-  padding: 0.5em 0.8em;
-  margin: 0.3em 0;
-}
-
-.shoutbox__quote-author {
-  font-weight: bold;
-  font-size: var(--font-0);
-  color: var(--shoutbox-accent);
-  margin-bottom: 0.2em;
-}
-
-.shoutbox__quote-body {
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-}
-
-.shoutbox__like.is-liked {
-  color: var(--shoutbox-accent);
-}
-
-// spans and buttons in the stats strip never carry a fill
-.shoutbox__item .shoutbox__stat-btn,
-.shoutbox__item .jt-card__stat {
-  background: transparent;
-  border: none;
-}
-
-// row stats share .shoutbox__foot with the composer — strip the composer's
-// surface fill/hairlines so the foot inherits the card background instead of
-// painting a darker strip over it (0,3,0 also out-ranks the composer's
-// .shoutbox--page variants). Also tightens the theme's .jt-card__foot
-// padding: the 0.75em top padding read as a big blank band above the stats.
-.shoutbox__item .shoutbox__foot.jt-card__foot {
-  background: transparent;
-  border-top: none;
-  border-bottom: none;
-  margin-top: 0;
-  // the strip's first slot starts exactly where the content column starts
-  // (avatar 2.5em + gap 0.75em, in the card's font = the root font). rem,
-  // not em: this element's own font is the smaller stats font, and an em
-  // offset silently shrank by ~7px; no left padding for the same reason
-  margin-left: 3.25rem;
-  padding: 0 1em 0.5em 0;
-  // one font for icons, numbers and the time — same as the topic cards'
-  // stats row (jt-text-sm + tabular digits + muted)
-  font-size: var(--jt-text-sm, var(--font-down-1));
+  bottom: var(--space-4);
+  left: 50%;
+  translate: -50% 0;
+  font-size: var(--shoutbox-text-sm);
+  letter-spacing: 0.05em;
   color: var(--shoutbox-muted);
   font-variant-numeric: tabular-nums;
+}
 
-  // the theme's topic-card rule (.jt-card__stat .number) shrinks the counts
-  // below the strip font — pin them back so icons/numbers/time match
-  .number {
-    font-size: inherit;
+@keyframes shoutbox-dim-in {
+  from {
+    background-color: rgb(0 0 0 / 0%);
   }
 
-  // desktop: fixed-width slots right-aligned (memos style) — identical
-  // columns on every card; mobile spreads them (see the 30em query).
-  // ALL four slots share ONE width and left-align their content, so the
-  // icons sit at exactly equal intervals (user: 每个icon等距)
-  gap: 0;
-
-  .shoutbox__stat-btn {
-    width: 3.4em;
-    justify-content: flex-start;
-    gap: 0.3em;
-    // a bare <button> keeps the browser's 6px side padding while the span
-    // stats have none — that pushed the reply/like icons off their slots
-    // and made the icon intervals uneven; stretch keeps the whole strip
-    // height clickable now that the padding is gone
-    padding: 0;
-    align-self: stretch;
+  to {
+    background-color: rgb(0 0 0 / 88%);
   }
 }
 
-// counts after the stat icons: smaller and quieter than the icons
-.shoutbox__foot .shoutbox__action-label,
-.shoutbox__foot .number {
-  font-size: var(--font-down-2);
-  color: var(--shoutbox-muted);
-  font-weight: normal;
-}
+@keyframes shoutbox-dim-out {
+  from {
+    background-color: rgb(0 0 0 / 88%);
+  }
 
-.shoutbox__like .shoutbox__action-label {
-  font-size: var(--font-0);
-}
-
-.shoutbox__item--pinned {
-  background: var(--jt-surface-sunken, var(--primary-very-low));
-
-
-}
-
-// X-style in-place editor (the row itself becomes the editor) — navigation
-// is suppressed while editing, so the pointer affordance goes too
-.shoutbox__item--editing {
-  border-color: var(--jt-accent, var(--tertiary));
-  cursor: default;
-}
-
-.shoutbox__body--editing {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5em;
-  padding-top: 0.25em;
-  // anchors the emoji / tag popovers inside the in-place editor
-  position: relative;
-}
-
-.shoutbox__edit-bar {
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-  margin-top: 0.2em;
-}
-
-.shoutbox__edit-input {
-  // mirrors .shoutbox__composer so the editor reads exactly like the composer
-  width: 100%;
-  background: transparent;
-  border: none;
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-  line-height: var(--line-height-medium);
-  padding: 0.35em 0;
-  resize: none;
-  min-height: 3em;
-  max-height: 12em;
-
-  &:focus {
-    outline: none;
+  to {
+    background-color: rgb(0 0 0 / 0%);
   }
 }
 
-.shoutbox__edit-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-  margin-left: auto;
-}
-
-.shoutbox__edit-right {
-  display: flex;
-  align-items: center;
-  gap: 0.5em;
-}
-
-.shoutbox__edit-cancel {
-  appearance: none;
-  border: none;
-  background: none;
-  color: var(--shoutbox-muted);
-  font-size: var(--font-0);
-  cursor: pointer;
-  padding: 0.4em 0.8em;
-  border-radius: var(--jt-radius-pill);
-  transition: background 0.15s ease, color 0.15s ease;
-
-  &:hover {
-    color: var(--shoutbox-text);
-    background: var(--shoutbox-hover);
-  }
-}
-// ── message rows use the theme jt-card anatomy ───────────────────────────────
-// Rows carry the same classes as the homepage topic cards (jt-card +
-// jt-card__meta/body/foot), so the theme's own jt-cards.scss styles them; the
-// block below only adds the card chrome (topic-list-item's) and the bits the
-// shoutbox needs on top.
-.shoutbox__item.jt-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  // the card opens its detail page — same affordance as topic cards
-  cursor: pointer;
-  transition:
-    border-color var(--jt-motion, 0.15s ease),
-    background-color var(--jt-motion, 0.15s ease);
-
-  // (0,3,0): out-ranks any legacy .shoutbox--page .shoutbox__item rules that
-  // may still exist in older deployed bundles
-  &.shoutbox--page,
-  .shoutbox--page & {
-    display: flex;
-    flex-direction: column;
-  }
-  background: var(--jt-surface-raised);
-  border: 1px solid var(--jt-border);
-  border-radius: var(--jt-radius-lg);
-
-  // topic-card hover: hover fill + stronger border
-  &:hover {
-    border-color: var(--jt-border-strong);
-    background: var(--jt-hover);
-
-    .jt-card__peek {
-      opacity: 1;
-    }
-  }
-
-}
-
-// X-style card anatomy: avatar column | (name row over content)
-.shoutbox__card-main {
-  display: grid;
-  grid-template-columns: 2.5em minmax(0, 1fr);
-  gap: 0.15em 0.75em;
-  align-items: flex-start;
-}
-
-// (0,2,0) out-ranks the legacy 24px inline-avatar rule still deployed
-.shoutbox__card-main > .shoutbox__author-avatar {
-  width: 2.5em;
-  height: 2.5em;
-}
-
-.shoutbox__card-main-col {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  // anchors the editor's emoji / tag popovers
-  position: relative;
-}
-
-.shoutbox__card-main-col .jt-card__meta {
-  flex-wrap: nowrap;
-}
-
-.shoutbox__author {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5em;
-  min-width: 0;
-}
-
-.shoutbox__author-avatar {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--jt-radius-avatar, 30%);
-  border: 1px solid var(--jt-border, var(--shoutbox-border));
-  object-fit: cover;
-  flex-shrink: 0;
-}
-
-.shoutbox__name {
-  font-weight: bold;
-  color: var(--shoutbox-text);
-
-  &:hover {
-    text-decoration: none;
-    color: var(--shoutbox-accent);
-  }
-}
-
-.shoutbox__handle {
-  font-size: var(--font-0);
-  color: var(--shoutbox-muted);
-
-  &:hover {
-    text-decoration: none;
-    color: var(--shoutbox-accent);
-  }
-}
-
-// stat buttons (comment / like) are clickable; views is a display stat
-.shoutbox__stat-btn {
-  cursor: pointer;
-  background: transparent;
-
-  &:hover {
-    color: var(--shoutbox-accent);
-  }
-}
-
-.shoutbox__like.is-liked {
-  color: var(--shoutbox-accent);
-}
-
-// replies indent under their parent's content column
-.shoutbox__item--reply {
-  margin-left: 2.6em;
-}
-
-// ── tags ─────────────────────────────────────────────────────────────────────
-.shoutbox__tag {
-  color: var(--shoutbox-accent);
-  background: var(--jt-accent-soft, var(--shoutbox-hover));
-  border-radius: var(--shoutbox-radius-pill);
-  padding: 0.1em 0.5em;
-  font-size: var(--font-0);
-
-  &:hover {
-    text-decoration: none;
-    color: var(--shoutbox-on-accent);
-    background: var(--shoutbox-accent);
-  }
-}
-
-.shoutbox-side__tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4em;
-}
-
-.shoutbox-side__tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35em;
-  padding: 0.25em 0.7em;
-  border: 1px solid var(--shoutbox-border);
-  border-radius: var(--shoutbox-radius-pill);
-  color: var(--shoutbox-text);
-  font-size: var(--font-0);
-
-  &:hover {
-    text-decoration: none;
-    border-color: var(--shoutbox-accent);
-    color: var(--shoutbox-accent);
-  }
-
-  .shoutbox-side__count {
-    color: var(--shoutbox-muted);
-    font-size: var(--font-down-2);
-  }
-}
-
-// page rows: action icons pinned to the right edge of the card
-.shoutbox--page .shoutbox__item.jt-card .jt-card__foot,
-.shoutbox--page .shoutbox__item.jt-card .shoutbox__foot,
-.shoutbox--panel .shoutbox__item .shoutbox__foot,
-// the detail page's reply cards too — they were left with no desktop
-// alignment rule at all (the detail-children selector only existed in the
-// ≤30em query), so they fell back to spread
-.shoutbox__detail-children .shoutbox__item .shoutbox__foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-}
-
-// ── markdown rendering ───────────────────────────────────────────────────────
-.shoutbox__heading {
-  font-weight: bold;
-  color: var(--shoutbox-text);
-  margin-top: 0.3em;
-}
-
-.shoutbox__heading--2 {
-  font-size: var(--font-up-2);
-}
-
-.shoutbox__heading--3 {
-  font-size: var(--font-up-1);
-}
-
-.shoutbox__heading--4 {
-  font-size: var(--font-0);
-  font-weight: bold;
-}
-
-.shoutbox__list-block {
-  padding-left: 0.4em;
-}
-
-.shoutbox__list-item {
-  padding-left: 1em;
-  text-indent: -1em;
-  color: var(--shoutbox-text);
-}
-
-.shoutbox__line {
-  min-height: 0.5em;
-}
-
-// ── message media container (X-style) ────────────────────────────────────────
-// all images of one message join a single block: 1 = full-width, 2 = two
-// columns, 3+ = a scroll-snap carousel with peeking neighbours and arrows
+// All images of one message join a single block: 1 = full-width, 2 = two
+// columns, 3+ = a scroll-snap carousel with peeking neighbours and arrows.
 .shoutbox__media {
-  // card-level breakout: spans the full inner card width (the JS hoists it
-  // out of the content column), flush with the card edge like X — the
-  // negative margins cancel the card's own padding
-  margin: 0.45em calc(-1 * var(--space-5));
+  margin: var(--space-2) 0;
+}
+
+// card-level breakout: the JS hoists the block out of the content column and
+// the negative margins cancel the card's side padding, so the block is flush
+// with the card edge like X. (0,2,0): the legacy theme component still
+// repeats an unscoped margin for this class AFTER this sheet.
+.shoutbox__item > .shoutbox__media,
+.shoutbox-detail__parent > .shoutbox__media {
+  margin: var(--space-2) calc(-1 * var(--space-5));
+}
+
+// the theme's content-image recipe (radius sm, no border — like .cooked img);
+// the box is reserved by the serializer's pixel size and reads as a tinted
+// placeholder until the file decodes
+.shoutbox__image {
+  display: block;
+  border-radius: var(--shoutbox-radius-sm);
+  object-fit: contain;
+  cursor: zoom-in;
+
+  &:not(.is-loaded) {
+    background: var(--shoutbox-surface-sunken);
+  }
 }
 
 .shoutbox__media--single .shoutbox__image {
-  display: block;
   width: 100%;
   height: auto;
-  object-fit: contain;
   max-height: 20em;
-  border-radius: var(--jt-radius-sm, 0.5em);
-  border: 1px solid var(--jt-border, var(--primary-low));
-  cursor: zoom-in;
-}
-
-// The serializer sends each upload's pixel size, so the image box is reserved
-// before the file decodes; until then it reads as a tinted placeholder, not a
-// hole
-.shoutbox__image:not(.is-loaded) {
-  background: var(--jt-surface-sunken, var(--primary-very-low));
 }
 
 .shoutbox__media--grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0.35em;
+  gap: var(--space-2);
 
   .shoutbox__image {
     width: 100%;
     height: 13em;
-    object-fit: contain;
-    border-radius: var(--jt-radius-sm, 0.5em);
-    border: 1px solid var(--jt-border, var(--primary-low));
-    cursor: zoom-in;
   }
 }
 
 .shoutbox__media--carousel {
   position: relative;
 
-  // X behavior: dead-end arrows disappear
+  // X behaviour: the arrows disappear at the dead ends
   &.is-start .shoutbox__media-nav--prev,
   &.is-end .shoutbox__media-nav--next {
     display: none;
@@ -2679,15 +1573,11 @@
 
 .shoutbox__media-track {
   display: flex;
-  gap: 0.35em;
+  gap: var(--space-2);
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  scrollbar-width: none;
-  border-radius: var(--jt-radius-sm, 0.5em);
 
-  &::-webkit-scrollbar {
-    display: none;
-  }
+  @include shoutbox-no-bar;
 
   .shoutbox__media-slide {
     // the slide hugs its image: fixed height, width per aspect ratio —
@@ -2699,87 +1589,39 @@
   }
 
   .shoutbox__image {
-    display: block;
-    height: 19em;
     width: auto;
     max-width: 100%;
-    object-fit: contain;
-    border-radius: var(--jt-radius-sm, 0.5em);
-    border: 1px solid var(--jt-border, var(--primary-low));
+    height: 19em;
     cursor: grab;
   }
 }
 
 .shoutbox__media-nav {
+  @include shoutbox-scrim-button(2.25rem);
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
-  appearance: none;
-  border: none;
-  width: 2.2em;
-  height: 2.2em;
-  border-radius: var(--jt-radius-pill);
-  background: rgba(0, 0, 0, 0.55);
-  color: #fff;
-  font-size: 1.3em;
-  line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding-bottom: 0.12em;
+  translate: 0 -50%;
 
-  &:hover {
-    background: rgba(0, 0, 0, 0.8);
+  .d-icon {
+    width: 1.1rem;
+    height: 1.1rem;
   }
 
-}
-
-.shoutbox__media-nav--prev {
-  left: 0.5em;
-}
-
-.shoutbox__media-nav--next {
-  right: 0.5em;
-}
-
-// composer image upload
-.shoutbox__file-input {
-  display: none;
-}
-
-.shoutbox__composer-btn.is-busy {
-  opacity: 0.5;
-  pointer-events: none;
-}
-
-// X-style pending image previews: text area above, image tiles below.
-// One image = full-width tile (capped height); several = a 2-column grid
-// of square tiles, like the composer on X.
-.shoutbox__attachments {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 0.5em;
-  margin: 0.25em 0 0.5em;
-  padding: 0;
-  background: none;
-  border: none;
-
-  // display:grid would override the hidden attribute — keep it honest
-  &[hidden] {
-    display: none;
+  &--prev {
+    left: var(--space-2);
   }
 
-  &[data-count="1"] {
-    grid-template-columns: 1fr;
+  &--next {
+    right: var(--space-2);
   }
 }
 
+// pending-upload previews (see also .shoutbox__attachments in section 5)
 .shoutbox__att-preview {
   position: relative;
-  border-radius: 0.9em;
   overflow: hidden;
-  background: var(--jt-surface-sunken, var(--primary-very-low));
+  border-radius: var(--shoutbox-radius-md);
+  background: var(--shoutbox-surface-sunken);
 
   [data-count="1"] & {
     max-height: 22em;
@@ -2787,6 +1629,11 @@
 
   [data-count]:not([data-count="1"]) & {
     aspect-ratio: 1 / 1;
+  }
+
+  // a finished upload opens the lightbox
+  &.is-viewable {
+    cursor: zoom-in;
   }
 }
 
@@ -2802,105 +1649,835 @@
   }
 }
 
+// uploading: core's spinner; failed: the error line
 .shoutbox__att-ph {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 8em;
+  display: grid;
+  place-items: center;
   height: 100%;
+  min-height: 8em;
   color: var(--shoutbox-muted);
-  font-size: 1.4em;
-  letter-spacing: 0.1em;
 
   &--error {
-    font-size: var(--font-down-2);
-    letter-spacing: normal;
-    color: var(--danger, #d04544);
+    padding: 0 var(--space-4);
+    font-size: var(--shoutbox-text-xs);
+    line-height: var(--shoutbox-leading);
+    color: var(--danger);
     text-align: center;
-    padding: 0 1em;
   }
 }
 
 .shoutbox__att-remove {
+  @include shoutbox-scrim-button(1.9rem);
   position: absolute;
-  top: 0.5em;
-  right: 0.5em;
-  appearance: none;
-  border: none;
-  width: 1.9em;
-  height: 1.9em;
-  border-radius: var(--jt-radius-pill);
-  background: rgba(0, 0, 0, 0.65);
-  color: #fff;
-  cursor: pointer;
+  top: var(--space-2);
+  right: var(--space-2);
+
+  .d-icon {
+    width: 0.8rem;
+    height: 0.8rem;
+  }
+}
+
+// ── 11. sidebar cards ────────────────────────────────────────────────────────
+// The theme card recipe: raised, hairline, card radius. Not interactive, so
+// no hover or press.
+.shoutbox-side__card {
+  padding: var(--space-4);
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+}
+
+.shoutbox-side__title {
+  margin-bottom: var(--space-3);
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  color: var(--shoutbox-text);
+}
+
+.shoutbox-side__text {
+  margin: 0;
+  font-size: var(--shoutbox-text-md);
+  line-height: var(--shoutbox-leading);
+  color: var(--shoutbox-muted);
+}
+
+// search: a standalone pill — the theme's field recipe (fill, strong hairline,
+// subtle border + 3px halo on focus) in the theme's tag-chip shape
+.shoutbox-side__card--search {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.shoutbox-side__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 2.4rem;
+  background: var(--shoutbox-fill);
+  border: 1px solid var(--shoutbox-border-strong);
+  border-radius: var(--shoutbox-radius-pill);
+  transition:
+    border-color var(--shoutbox-motion),
+    box-shadow var(--shoutbox-motion);
+
+  &:focus-within {
+    border-color: var(--shoutbox-subtle);
+    box-shadow: 0 0 0 3px var(--shoutbox-glow);
+  }
+}
+
+.shoutbox-side__search-icon {
+  position: absolute;
+  inset-block: 0;
+  left: var(--space-3);
   display: inline-flex;
   align-items: center;
-  justify-content: center;
+  color: var(--shoutbox-subtle);
+  pointer-events: none;
+
+  .d-icon {
+    width: 1.125rem;
+    height: 1.125rem;
+  }
+}
+
+// (0,2,0): out-rank core's and the theme's generic input styling, which
+// paint their own box inside the pill
+.shoutbox-side__search .shoutbox-side__search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0.5rem var(--space-4) 0.5rem 2.75rem;
+  appearance: none;
+  color: var(--shoutbox-text);
+  font-size: var(--shoutbox-text-md);
+  background: transparent;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+
+  &::-webkit-search-decoration,
+  &::-webkit-search-cancel-button,
+  &::-webkit-search-results-button {
+    appearance: none;
+    display: none;
+  }
+
+  &::placeholder {
+    color: var(--shoutbox-subtle);
+  }
+}
+
+// "What's new": latest moments as one-line excerpts — the theme's menu-row
+// recipe (row radius, hover tint, pressed tint on the way down)
+.shoutbox-side__excerpt-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0.45rem 0.5rem;
+  color: var(--shoutbox-text);
+  text-align: left;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
+  cursor: pointer;
+  transition:
+    background-color var(--shoutbox-motion),
+    color var(--shoutbox-motion);
+
+  & + & {
+    margin-top: var(--space-half);
+  }
+
+  &:hover,
+  &:focus-visible {
+    background: var(--shoutbox-hover);
+  }
+
+  &:active {
+    background: var(--shoutbox-pressed);
+  }
+}
+
+.shoutbox-side__excerpt-main,
+.shoutbox-side__excerpt-meta,
+.shoutbox-side__excerpt {
+  display: block;
+}
+
+.shoutbox-side__excerpt-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.shoutbox-side__excerpt-meta {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shoutbox-side__excerpt {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--shoutbox-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  // inline emoji images inside the excerpt
+  .shoutbox-side__emoji {
+    width: 1.1em;
+    height: 1.1em;
+    margin: 0 0.05em;
+    vertical-align: -0.2em;
+  }
+}
+
+// the trailing ⁝ is a hover-only affordance, permanent on touch
+.shoutbox-side__excerpt-dots {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--shoutbox-subtle);
+  opacity: 0;
+  transition:
+    opacity var(--shoutbox-motion),
+    color var(--shoutbox-motion);
+
+  .shoutbox-side__excerpt-row:hover &,
+  .shoutbox-side__excerpt-row:focus-visible & {
+    opacity: 1;
+  }
+}
+
+// text buttons / links that open more content: the theme's UI-link look
+.shoutbox-side__more,
+.shoutbox__replies-more {
+  @include shoutbox-text-link;
   padding: 0;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--shoutbox-radius-control);
+  cursor: pointer;
 
-  svg {
-    width: 0.8em;
-    height: 0.8em;
-  }
-
-  &:hover {
-    background: rgba(0, 0, 0, 0.85);
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-text);
   }
 }
 
+.shoutbox-side__more {
+  display: inline-block;
+  margin-top: var(--space-2);
+}
+
+// suggested members / most active rows
+.shoutbox-side__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  font-size: var(--shoutbox-text-md);
+
+  img {
+    flex-shrink: 0;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: var(--shoutbox-radius-avatar);
+  }
+}
+
+.shoutbox-side__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  color: var(--shoutbox-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-text);
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+// follow toggle: core's primary button while not following, the default
+// (outlined) button once followed — the classes swap in the JS. The theme's
+// small-button metrics (1.75rem, 500).
+.shoutbox-side__follow.btn {
+  flex-shrink: 0;
+  min-height: 1.75rem;
+  margin-left: auto;
+  padding: 0 0.7rem;
+  font-size: var(--shoutbox-text-sm);
+  white-space: nowrap;
+}
+
+.shoutbox-side__count {
+  margin-left: auto;
+  font-size: var(--shoutbox-text-xs);
+  color: var(--shoutbox-subtle);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+// tags: the theme's tag-chip recipe (fill, strong hairline, pill, count pill)
+.shoutbox-side__tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.shoutbox-side__tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.2rem;
+  padding: 0 0.35rem 0 0.8rem;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-text);
+  background: var(--shoutbox-fill);
+  border: 1px solid var(--shoutbox-border-strong);
+  border-radius: var(--shoutbox-radius-pill);
+  transition:
+    background-color var(--shoutbox-motion),
+    border-color var(--shoutbox-motion),
+    color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--shoutbox-hover);
+    border-color: var(--shoutbox-subtle);
+  }
+
+  .shoutbox-side__count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 1.5rem;
+    height: 1.5rem;
+    margin-left: 0;
+    padding: 0 0.5rem;
+    font-weight: 500;
+    color: var(--shoutbox-muted);
+    background: var(--shoutbox-hover);
+    border-radius: var(--shoutbox-radius-pill);
+  }
+}
+
+// ── 12. detail page (/shoutbox/m/:id) ────────────────────────────────────────
+// X post-detail layout: back + heading, the message itself (not a card — it
+// is the page's subject), a compose row, then the conversation.
+.shoutbox-detail {
+  display: flex;
+  flex-direction: column;
+}
+
+.shoutbox-detail__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--shoutbox-border);
+
+  @include shoutbox-rule-x;
+}
+
+.shoutbox-detail__back.btn {
+  flex-shrink: 0;
+  width: 2.25rem;
+  height: 2.25rem;
+  min-height: 0;
+  padding: 0;
+}
+
+.shoutbox-detail__heading {
+  font-size: var(--shoutbox-text-lg);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  color: var(--shoutbox-text);
+}
+
+.shoutbox-detail__fail {
+  padding: var(--space-4) 0;
+}
+
+// the message: avatar column + (name row over content), then a stats strip
+.shoutbox-detail__parent {
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--shoutbox-border);
+
+  @include shoutbox-rule-x;
+}
+
+.shoutbox-detail__avatar {
+  width: 2.5em;
+  height: 2.5em;
+}
+
+// anchors the row menu
+.shoutbox-detail__who {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+  line-height: 1.3;
+
+  .jt-card__peek {
+    margin-left: auto;
+    opacity: 0;
+  }
+}
+
+.shoutbox-detail__parent:hover .jt-card__peek,
+.shoutbox-detail__parent:focus-within .jt-card__peek {
+  opacity: 1;
+}
+
+.shoutbox-detail__name {
+  font-size: var(--shoutbox-text-body);
+  font-weight: 600;
+  color: var(--shoutbox-text);
+  text-decoration: none;
+
+  &:hover,
+  &:focus-visible {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+  }
+}
+
+.shoutbox-detail__handle {
+  font-size: var(--shoutbox-text-body);
+  color: var(--shoutbox-muted);
+}
+
+.shoutbox-detail__content {
+  margin-top: var(--space-2);
+  font-size: var(--shoutbox-text-reading);
+  letter-spacing: var(--shoutbox-tracking-body);
+  line-height: var(--shoutbox-leading);
+  color: var(--shoutbox-text);
+  overflow-wrap: anywhere;
+}
+
+// stats strip — the feed card's, slot for slot: comment (a real button here,
+// it opens the reply dialog), like, views, then the time
+.shoutbox-detail__stats {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  margin: var(--space-3) 0 0 3.25rem;
+  padding-top: var(--space-3);
+  font-size: var(--shoutbox-text-sm);
+  color: var(--shoutbox-muted);
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--shoutbox-border);
+
+  @include shoutbox-rule-x;
+
+  .number {
+    font-size: inherit;
+  }
+
+  .d-icon {
+    font-size: 0.9em;
+    color: var(--shoutbox-subtle);
+  }
+
+  > * {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 var(--shoutbox-stat);
+    justify-content: flex-start;
+    gap: 0.3em;
+  }
+
+  .--activity {
+    color: var(--shoutbox-subtle);
+  }
+}
+
+// (the strip's two buttons carry the feed's .shoutbox__stat-btn — its recipe
+// in section 6 covers them)
+
+// reply compose row ABOVE the comment list, like X's detail page: viewer
+// avatar, a column with the input / previews / toolbar, Post on the right
+.shoutbox__detail-compose {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  margin-bottom: var(--space-5);
+  border-bottom: 1px solid var(--shoutbox-border);
+
+  @include shoutbox-rule-x;
+
+  // display:flex would override the hidden attribute — anon viewers and
+  // failed loads must not see the comment box
+  &[hidden] {
+    display: none;
+  }
+}
+
+.shoutbox__detail-compose-avatar {
+  flex-shrink: 0;
+  width: 2.5em;
+  height: 2.5em;
+  margin-top: var(--space-1);
+  border-radius: var(--shoutbox-radius-avatar);
+}
+
+// this row reuses the reply dialog's column and bar classes, but here the
+// column must stay a real stacked box (input above the toolbar). (0,2,0)
+// out-ranks the legacy theme component's unscoped copy of the dialog's
+// display: contents rule, which loads after this sheet
+.shoutbox__detail-compose .shoutbox__reply-col {
+  display: block;
+}
+
+.shoutbox__detail-compose .shoutbox__reply-bar {
+  flex-wrap: nowrap;
+  margin-top: var(--space-3);
+}
+
+// the conversation: comment cards in one column, each followed by its
+// "Show replies" toggle and — while open — its indented branch
+.shoutbox__detail-list,
+.shoutbox__detail-children,
+.shoutbox__replies-branch {
+  display: flex;
+  flex-direction: column;
+}
+
+.shoutbox__detail-children,
+.shoutbox__replies-branch {
+  gap: var(--space-3);
+}
+
+.shoutbox__detail-empty {
+  padding: var(--space-4) 0;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+}
+
+// an expander row sits under its comment card, on the content column's axis
+.shoutbox__replies-more {
+  align-self: flex-start;
+  margin: calc(-1 * var(--space-half)) 0 0 3.25rem;
+  padding: var(--space-half) 0;
+}
+
+// an open branch: a real box with a thread spine on the left. The indent
+// lives here in CSS; nested branches stack one level per container
+.shoutbox__replies-branch {
+  margin-left: var(--space-6);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--shoutbox-border-strong);
+
+  .shoutbox__replies-more {
+    margin-left: var(--space-1);
+  }
+}
+
+// ── 13. rendered markdown ────────────────────────────────────────────────────
+.shoutbox__heading {
+  margin-top: var(--space-1);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  color: var(--shoutbox-text);
+
+  &--2 {
+    font-size: var(--shoutbox-text-lg);
+    line-height: 1.3;
+  }
+
+  &--3 {
+    font-size: var(--shoutbox-text-reading);
+  }
+
+  &--4 {
+    font-size: var(--shoutbox-text-body);
+  }
+}
+
+.shoutbox__list-block {
+  padding-left: var(--space-1);
+}
+
+.shoutbox__list-item {
+  padding-left: 1em;
+  color: var(--shoutbox-text);
+  text-indent: -1em;
+}
+
+.shoutbox__line {
+  min-height: 0.5em;
+}
+
+.shoutbox__emoji {
+  width: 1.25em;
+  height: 1.25em;
+  vertical-align: -0.25em;
+}
+
+// inline code: the theme's mono family, one step smaller, on the sunken
+// surface
 .shoutbox__code {
-  font-family: var(--jt-mono, ui-monospace, monospace);
-  background: var(--jt-surface-sunken, var(--primary-very-low));
-  border-radius: var(--jt-radius-sm, 0.3em);
-  padding: 0.05em 0.35em;
-  font-size: var(--font-0);
+  padding: 0.1em 0.35em;
+  font-family: var(--jt-font-mono, var(--d-font-family--monospace, monospace));
+  font-size: var(--shoutbox-text-sm);
+  background: var(--shoutbox-surface-sunken);
+  border-radius: var(--shoutbox-radius-sm);
 }
 
-.shoutbox__quote .shoutbox__quote-body .shoutbox__list-block {
-  padding-left: 0.2em;
+// quote block: the theme's aside (sunken surface, 2px strong edge)
+.shoutbox__quote {
+  margin: var(--space-1) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--shoutbox-surface-sunken);
+  border-left: 2px solid var(--shoutbox-border-strong);
+  border-radius: var(--shoutbox-radius-md);
+
+  .shoutbox__list-block {
+    padding-left: var(--space-1);
+  }
 }
 
+.shoutbox__quote-author {
+  margin-bottom: var(--space-half);
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  color: var(--shoutbox-text);
+}
 
-// ── forum tags: # prefix, no pill background (unified with the sidebar) ──
-// migrated from the admin CSS box — applies site-wide (topic lists, topic
-// pages, tag dropdowns), not just inside shoutbox surfaces
+.shoutbox__quote-body {
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+}
+
+// @mentions and #tags in message text: the theme's in-post link (accent,
+// hairline underline that turns solid on hover). The board is monochrome, so
+// they also carry 600 to read as links.
+.shoutbox__mention,
+.shoutbox__tag {
+  font-weight: 600;
+  color: var(--shoutbox-accent);
+  text-decoration: underline;
+  text-decoration-color: var(--shoutbox-border-strong);
+  text-underline-offset: 3px;
+  transition: text-decoration-color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-accent);
+    text-decoration-color: currentcolor;
+  }
+}
+
+// ── 14. narrow screens (the theme's phone step) ──────────────────────────────
+@media (width < 40rem) {
+  // the toolbar has to fit: smaller icon boxes (their 2rem hit area still
+  // comes from the theme's tap target), a slimmer Post button
+  :is(
+    .shoutbox,
+    .shoutbox-side,
+    .shoutbox-page-grid,
+    .shoutbox__reply-overlay,
+    .shoutbox__lightbox
+  ) {
+    --shoutbox-tool: 1.85rem;
+  }
+
+  .shoutbox-home-panel {
+    margin: var(--space-3) var(--space-2);
+  }
+
+  .shoutbox--panel .shoutbox__list {
+    height: 200px;
+  }
+
+  // the composer card takes the theme's phone card padding
+  .shoutbox--page > .shoutbox__foot {
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .shoutbox__send.btn {
+    padding: 0.4em 0.8em;
+  }
+
+  // media stays INSIDE the card on phones — the edge-to-edge breakout was
+  // rejected by the user (images read as exceeding the card bounds)
+  .shoutbox__item > .shoutbox__media,
+  .shoutbox-detail__parent > .shoutbox__media {
+    margin: var(--space-2) 0;
+  }
+
+  // stats strips spread evenly across the card on phones (feed cards, detail
+  // replies and the detail message alike)
+  .shoutbox__item > .shoutbox__foot,
+  .shoutbox-detail__stats {
+    justify-content: space-between;
+  }
+
+  // media option 1: full-width slides at natural aspect — no slivers, no
+  // letterbox bands; the container height follows the current image (JS)
+  .shoutbox__media-track {
+    align-items: flex-start;
+    gap: 0;
+    overflow-y: hidden;
+    transition: height 0.25s ease;
+  }
+
+  .shoutbox__media-track .shoutbox__media-slide {
+    flex: 0 0 100%;
+    max-width: 100%;
+  }
+
+  .shoutbox__media--carousel .shoutbox__image {
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+  }
+
+  .shoutbox__media-nav {
+    display: none; // swipe only on phones (X mobile)
+  }
+
+  // the reply dialog is a bottom sheet here, as core's and the theme's
+  // modals are: against the bottom edge, full width, at most 85dvh, sliding
+  // up on entry and down on exit (core's own phone keyframes and timing).
+  // The safe area joins the bottom padding, as on core's containers. The
+  // overlay rule is (0,1,1) — the layer is a child of <body> — to out-rank
+  // the legacy theme component's centring rule, which loads after this sheet
+  body > .shoutbox__reply-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .shoutbox__reply-overlay .shoutbox__reply {
+    max-width: 100%;
+
+    // the whole sheet, padding and border included — core's container is
+    // border-box too, so both are 85dvh tall at most
+    box-sizing: border-box;
+    max-height: 85dvh;
+    padding-bottom: calc(1.2em + env(safe-area-inset-bottom, 0px));
+    animation: modal-enter-mobile 250ms ease;
+  }
+
+  .shoutbox__reply-overlay.is-exiting .shoutbox__reply {
+    animation: modal-exit-mobile 250ms ease forwards;
+  }
+
+  .shoutbox__lightbox {
+    padding: var(--space-3);
+  }
+
+  .shoutbox__lightbox-close {
+    top: var(--space-3);
+    right: var(--space-3);
+  }
+
+  .shoutbox__lightbox-nav {
+    &--prev {
+      left: var(--space-3);
+    }
+
+    &--next {
+      right: var(--space-3);
+    }
+  }
+}
+
+// In mobile view the theme rounds a dialog off at the top only — a sheet
+// lying against the bottom edge. Same shape here.
+html.mobile-view .shoutbox__reply {
+  border-radius: var(--shoutbox-radius-xl) var(--shoutbox-radius-xl) 0 0;
+  border-bottom: 0;
+}
+
+// ── 15. motion preferences ───────────────────────────────────────────────────
+// Durations are already covered: the theme collapses every transition and
+// animation to nothing under prefers-reduced-motion. What is left is the
+// motion that is not a duration, and the affordances a hover would reveal.
+@media (prefers-reduced-motion: no-preference) {
+  // a row that just landed (a live post, a permalink target) flashes like
+  // core's highlighted topic row
+  .shoutbox__item--new {
+    animation: background-fade-highlight 2.5s ease-out;
+  }
+
+  // the heart of a like the viewer just gave
+  .shoutbox__like.is-bump .d-icon {
+    animation: heartBump 0.4s ease;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  // no press scale — and no hit-area shim for it
+  .shoutbox__item.jt-card:active:not(
+      :has(:is(a, button, input, label, textarea, [role="button"]):active)
+    ) {
+    scale: none;
+
+    &::after {
+      content: none;
+    }
+  }
+}
+
+@media (hover: none) {
+  // hover-only affordances are permanent on touch
+  .shoutbox__item .jt-card__peek,
+  .shoutbox-detail__parent .jt-card__peek,
+  .shoutbox-side__excerpt-dots {
+    opacity: 1;
+  }
+}
+
+// ── site-wide ────────────────────────────────────────────────────────────────
+// Forum tags: # prefix, no pill background (unified with the sidebar). Lives
+// in this plugin for historical reasons and applies site-wide (topic lists,
+// topic pages, tag dropdowns), not just inside shoutbox surfaces.
 .discourse-tag::before {
   content: "#";
   opacity: 0.7;
   margin-right: 0.3em;
 }
+
 .discourse-tag.box {
-  background: none;
   padding: 0;
+  background: none;
   border-radius: 0;
 }
 
-// avatars open the user card on click (data-user-card, core's global
-// click handler) — the same behavior as the topic list
-.shoutbox__author-avatar,
-.shoutbox__reply-avatar,
-.shoutbox__detail-reply-avatar,
-.shoutbox__reply-my-avatar {
+// avatars open the user card on click (data-user-card, core's global click
+// handler) — the same behaviour as the topic list
+:is(
+  .shoutbox__author-avatar,
+  .shoutbox__reply-avatar,
+  .shoutbox-detail__avatar
+)[data-user-card] {
   cursor: pointer;
-}
-
-
-// avatars open the user card on click (data-user-card, core's global
-// click handler) — the same behavior as the topic list
-.shoutbox__author-avatar[data-user-card],
-.shoutbox__reply-avatar[data-user-card],
-.shoutbox__detail-reply-avatar[data-user-card],
-.shoutbox-detail__avatar[data-user-card] {
-  cursor: pointer;
-}
-
-// ── user card: fixed centered position — floating-ui's anchoring to the
-// clicked avatar is unreliable inside the shoutbox containers (the card
-// lands at the page's top-left); a fixed centered spot is predictable ──
-#user-card {
-  position: fixed !important;
-  top: 64px !important;
-  left: 50% !important;
-  right: auto !important;
-  transform: translateX(-50%) !important;
 }
