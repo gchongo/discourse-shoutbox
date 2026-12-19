@@ -8,9 +8,11 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
   has_one :user, serializer: ::BasicUserSerializer, embed: :objects
 
   # upload:// short url => { url, width, height } for this message's images —
-  # the controller resolves a whole batch in one query and hands the slice in
+  # the controller resolves a whole batch in one query and hands the slice in.
+  # Discourse runs active_model_serializers 0.8, where constructor options are
+  # read through `options` (there is no `instance_options`).
   def media
-    instance_options[:media] || {}
+    options[:media] || {}
   end
 
   def can_delete
