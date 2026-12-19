@@ -5,7 +5,11 @@
 //    (custom sidebar widgets, theme connectors, admin HTML blocks…)
 import { apiInitializer } from "discourse/lib/api";
 import { i18n } from "discourse-i18n";
-import { mountShoutbox, unmountShoutbox } from "../lib/shoutbox-widget";
+import {
+  mountShoutbox,
+  preloadShoutbox,
+  unmountShoutbox,
+} from "../lib/shoutbox-widget";
 
 const HOME_PATHS = new Set(["/", "/latest", "/categories"]);
 const mounted = new Map(); // mount element → widget handle (Map: iterated for cleanup)
@@ -95,6 +99,16 @@ export default apiInitializer("1.8.0", (api) => {
 
   if (!siteSettings.shoutbox_enabled) {
     return;
+  }
+
+  // A page that will mount the board (or the homepage panel) pulls the feed
+  // now, while the app is still booting — the round trip then overlaps the
+  // boot instead of following the mount.
+  if (
+    /^\/shoutbox(\/|$)/.test(window.location.pathname) ||
+    (siteSettings.shoutbox_homepage_panel && isHomePage())
+  ) {
+    preloadShoutbox(api.container);
   }
 
   const scheduleScan = () => {

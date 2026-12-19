@@ -65,44 +65,182 @@ const catchUp = () => {
   loadMessages(maxId());
 };
 
+// ── cached feed ──────────────────────────────────────────────────────────────
+// The last full feed payload is kept in localStorage so a repeat visit paints
+// at once instead of showing "…" for one network round trip. The request that
+// follows is a revalidation: an unchanged payload repaints nothing.
+const FEED_CACHE_PREFIX = "shoutbox-feed:v1:";
+const FEED_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+
+// { raw, ids } while widgets are on screen painted from the cache and the
+// revalidation has not answered yet
+let paintedCache = null;
+
+const feedCacheKey = () =>
+  FEED_CACHE_PREFIX +
+  (container()?.lookup("service:current-user")?.username || "anon");
+
+const feedPayloadString = (payload) =>
+  JSON.stringify({
+    messages: payload.messages || [],
+    viewer: payload.viewer || null,
+  });
+
+// What the session already knows about the viewer — enough to build the
+// composer before the feed's own viewer payload arrives. renderFoot keeps the
+// composer when the real payload's signature matches.
+function provisionalViewer() {
+  const app = container();
+  const currentUser = app?.lookup?.("service:current-user");
+  return {
+    signed_in: !!currentUser,
+    can_post: !!currentUser,
+    max_length:
+      app?.lookup?.("service:site-settings")?.shoutbox_max_length || 200,
+    avatar_template: currentUser?.avatar_template,
+    username: currentUser?.username,
+    staff: currentUser?.staff,
+  };
+}
+
+function readFeedCache() {
+  try {
+    const raw = localStorage.getItem(feedCacheKey());
+    if (!raw) {
+      return null;
+    }
+    const entry = JSON.parse(raw);
+    if (
+      !entry?.payload?.messages ||
+      !Array.isArray(entry.payload.messages) ||
+      Date.now() - entry.t > FEED_CACHE_MAX_AGE
+    ) {
+      return null;
+    }
+    return entry.payload;
+  } catch {
+    return null;
+  }
+}
+
+function writeFeedCache(payload) {
+  try {
+    localStorage.setItem(
+      feedCacheKey(),
+      JSON.stringify({ t: Date.now(), payload }),
+    );
+  } catch {
+    // private mode / quota — the cache is an optimisation, never a requirement
+  }
+}
+
+// Fill an empty store from the cache. True when the caller can paint now; the
+// request already in flight then settles whether that paint is still right.
+function hydrateFromCache() {
+  if (loaded || tagFilter || messages.size > 0 || paintedCache) {
+    return false;
+  }
+  const cached = readFeedCache();
+  if (!cached) {
+    return false;
+  }
+  cached.messages.forEach((m) => messages.set(m.id, m));
+  viewer = cached.viewer || viewer;
+  paintedCache = {
+    raw: feedPayloadString(cached),
+    ids: new Set(messages.keys()),
+  };
+  return true;
+}
+
+// A #m-<id> permalink scrolls to its row and flashes it, once per page load.
+function handlePermalink() {
+  if (permalinkHandled) {
+    return;
+  }
+  permalinkHandled = true;
+  const h = window.location.hash.match(/^#m-(\d+)$/);
+  if (!h) {
+    return;
+  }
+  setTimeout(() => {
+    widgets.forEach((w) => {
+      const row = w.els?.list?.querySelector?.(`[data-id="${h[1]}"]`);
+      if (row) {
+        row.scrollIntoView({ block: "center" });
+        row.classList.add("shoutbox__item--new");
+      }
+    });
+  }, 300);
+}
+
 function loadMessages(afterId = 0) {
   let qs = afterId > 0 ? `?after_id=${afterId}` : "";
   if (tagFilter) {
     qs += (qs ? "&" : "?") + `tag=${encodeURIComponent(tagFilter)}`;
   }
+  const fullLoad = afterId === 0 && !tagFilter;
   return ajax(`/shoutbox/messages.json${qs}`)
     .then((payload) => {
       viewer = payload.viewer || viewer;
-      (payload.messages || []).forEach((m) => {
-        if (!messages.has(m.id)) {
+      const fresh = payload.messages || [];
+      // A catch-up poll with nothing to catch up on repaints nothing: the old
+      // full rebuild re-created every image and jumped the page every minute
+      if (afterId > 0 && fresh.length === 0) {
+        return;
+      }
+      loaded = true;
+      if (fullLoad) {
+        writeFeedCache(payload);
+        const painted = paintedCache;
+        paintedCache = null;
+        if (
+          painted &&
+          painted.raw === feedPayloadString(payload) &&
+          painted.ids.size === messages.size
+        ) {
+          // exactly the feed already on screen
+          handlePermalink();
+          return;
+        }
+      }
+      fresh.forEach((m) => {
+        // A full load carries the truth for every message it returns, so a
+        // stored copy (one painted from the cache may be stale) is replaced;
+        // a catch-up poll only brings what is new
+        if (afterId === 0 || !messages.has(m.id)) {
           messages.set(m.id, m);
         }
       });
-      loaded = true;
       widgets.forEach((w) => w.refresh({ animateFromId: afterId > 0 ? afterId : null }));
-      if (afterId === 0 && !permalinkHandled) {
-        permalinkHandled = true;
-        const h = window.location.hash.match(/^#m-(\d+)$/);
-        if (h) {
-          setTimeout(() => {
-            widgets.forEach((w) => {
-              const row = w.els?.list?.querySelector?.(`[data-id="${h[1]}"]`);
-              if (row) {
-                row.scrollIntoView({ block: "center" });
-                row.classList.add("shoutbox__item--new");
-              }
-            });
-          }, 300);
-        }
+      if (afterId === 0) {
+        handlePermalink();
       }
     })
     .catch((e) => {
       // allow a later mount/poll to retry
       loading = false;
-      if (e?.jqXHR?.status !== 403) {
+      // a feed painted from the cache stays on screen — stale beats "failed"
+      if (e?.jqXHR?.status !== 403 && !paintedCache) {
         widgets.forEach((w) => w.showError());
       }
     });
+}
+
+// Pull the feed before anything mounts (the initializer calls this while the
+// app is still booting on /shoutbox), so the round trip overlaps the boot
+// instead of following it. Must never be able to take the page down.
+export function preloadShoutbox(appContainer) {
+  try {
+    if (new URLSearchParams(window.location.search).has("tag")) {
+      return;
+    }
+    startShared({ appContainer });
+    loadEmojis();
+  } catch (e) {
+    // eslint-disable-next-line no-console
+    console.warn("shoutbox: preload skipped", e);
+  }
 }
 
 // POST-response path of the Discourse pattern: the creator's own client
@@ -143,13 +281,15 @@ function applyNewReply(m) {
 // list. A surface that fetches its own data — the detail page — passes
 // `load: false`: it still needs the live events, which is what makes it
 // update without a reload.
-const startShared = ({ load = true } = {}) => {
+const startShared = ({ load = true, appContainer = null } = {}) => {
   if (!busStarted) {
-    busStarted = true;
-
     const messageBus =
-      container()?.lookup("service:message-bus") || window.MessageBus;
+      (appContainer || container())?.lookup("service:message-bus") ||
+      window.MessageBus;
     if (messageBus) {
+      // flagged only once the subscription is real — a call before the
+      // container exists must not lock the mount's own call out
+      busStarted = true;
       messageBus.subscribe("/shoutbox", (data) => {
         if (data?.type === "created" && data.message) {
           const m = data.message;
@@ -302,6 +442,8 @@ function topicTitle(id) {
 const URL_SPLIT = /(https?:\/\/[^\s<>"']+)/g;
 const TRAILING_PUNCT = /[)\]}>,.!?;:'"，。！？；：、）》〉】\]]+$/;
 const EMOJI_SPLIT = /(:[a-zA-Z0-9_+-]+:)/g;
+// non-global twin of the splitter (a /g regex keeps state across .test calls)
+const EMOJI_SHORTCODE_RE = /:[a-zA-Z0-9_+-]+:/;
 const MENTION_SPLIT = /(@[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)/g;
 const TAG_SPLIT = /(#[a-zA-Z0-9_-]+)/g;
 const QUOTE_SPLIT = /(\[quote(?:="([^"]*)")?\]([\s\S]*?)\[\/quote\])/g;
@@ -431,7 +573,9 @@ const appendTextWithEmoji = (parent, text) => {
 };
 
 // Quote blocks first, then line-level markdown, then the inline chain.
-function renderRichText(parent, text) {
+// `media` (the serializer's upload:// short url → { url, width, height })
+// reserves each image's box before the file decodes.
+function renderRichText(parent, text, media = null) {
   text.split(QUOTE_SPLIT).forEach((part) => {
     if (!part) {
       return;
@@ -445,12 +589,12 @@ function renderRichText(parent, text) {
         bq.appendChild(el("div", "shoutbox__quote-author", `@${q[1]}`));
       }
       const body = el("div", "shoutbox__quote-body");
-      renderRichText(body, q[2].trim());
+      renderRichText(body, q[2].trim(), media);
       bq.appendChild(body);
       parent.appendChild(bq);
       return;
     }
-    renderLines(parent, part);
+    renderLines(parent, part, media);
   });
 }
 
@@ -547,6 +691,15 @@ function buildMediaBlock(items) {
     im.src = x.src;
     im.alt = x.alt;
     im.loading = "lazy";
+    // A known pixel size lets the browser reserve the box BEFORE the image
+    // decodes. Without it every paint (first load, re-entry, any rebuild)
+    // rendered the row at height 0 and then popped it open — the cards
+    // below jumped by the image height each time.
+    if (x.width > 0 && x.height > 0) {
+      im.setAttribute("width", x.width);
+      im.setAttribute("height", x.height);
+    }
+    im.addEventListener("load", () => im.classList.add("is-loaded"));
     im.addEventListener("click", () => open(i));
     return im;
   };
@@ -667,7 +820,7 @@ function buildMediaBlock(items) {
 }
 
 // Line-level markdown: headings (# ## ###), bullet lists (- ), paragraphs.
-function renderLines(parent, text) {
+function renderLines(parent, text, media = null) {
   const lines = text.split("\n");
   // all images of the message join one media block, rendered at the first
   // image's position (X-style aggregation — no vertical photo tower)
@@ -676,7 +829,7 @@ function renderLines(parent, text) {
     const m = line.match(/^!\[([^\]\n]*)\]\(([^)\s]+)[^)]*\)$/);
     const src = m && imageSrcFor(m[2]);
     if (m && src) {
-      mediaItems.push({ src, alt: m[1] });
+      mediaItems.push({ src, alt: m[1], ...(media?.[m[2]] || {}) });
     }
   }
   let mediaDone = false;
@@ -904,25 +1057,55 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   };
 
   widgets.add(widget);
+
+  // The page variant puts the composer on top: fill it from what the session
+  // already knows, so the feed landing later pushes nothing down (and typing
+  // can start while the list is still loading)
+  if (variant === "page") {
+    viewer ||= provisionalViewer();
+    renderFoot(widget);
+  }
+
   startShared();
 
   if (widget.variant === "page") {
     fillTagsCard(widget);
   }
 
-  if (loaded) {
+  // A repeat visit paints the cached feed at once; the request already in
+  // flight revalidates it. Otherwise the list keeps its "…" until the feed
+  // lands.
+  if (loaded || hydrateFromCache()) {
     widget.refresh();
-  } else {
-    loadEmojis().then(() => {
-      // the sidebar's What's-new excerpts render :emoji: from the map —
-      // re-render once it arrives so shortcodes become images
-      if (!widget.destroyed && widget.els.side) {
-        renderSide(widget);
-      }
-    });
+  }
+
+  // The emoji map loads on its own schedule: rows painted before it landed
+  // show :shortcodes: as text — once it is there, only those rows (and the
+  // sidebar's excerpts) are rebuilt
+  if (!emojiMap) {
+    ensureEmojiRepaint(widget);
   }
 
   return widget;
+}
+
+function ensureEmojiRepaint(widget) {
+  loadEmojis().then(() => {
+    if (!widget.destroyed) {
+      repaintEmojiRows(widget);
+    }
+  });
+}
+
+function repaintEmojiRows(widget) {
+  widget.els.list?.querySelectorAll(".shoutbox__item").forEach((li) => {
+    const m = messages.get(parseInt(li.dataset.id, 10));
+    // never under the user's hands: a row open in the in-place editor stays
+    if (m && editing?.id !== m.id && EMOJI_SHORTCODE_RE.test(m.message || "")) {
+      widget.updateRow(m);
+    }
+  });
+  renderSide(widget);
 }
 
 export function unmountShoutbox(widget) {
@@ -1046,7 +1229,7 @@ function buildRow(widget, m, { animate = false, isReply = false } = {}) {
   if (m.color) {
     text.style.color = m.color;
   }
-  renderRichText(text, esc(m.message));
+  renderRichText(text, esc(m.message), m.media);
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
   // clicking ANYWHERE on the card opens the per-message detail page — the
@@ -1451,7 +1634,7 @@ function openReplyModal(widget, m, opts = {}) {
   card.appendChild(who);
 
   const content = el("div", "shoutbox__reply-content");
-  renderRichText(content, parent.message || "");
+  renderRichText(content, parent.message || "", parent.media);
   card.appendChild(content);
 
   card.appendChild(
@@ -2655,7 +2838,7 @@ function buildDetailReply(m, onReply) {
   }
   main.appendChild(meta);
   const text = el("div", "shoutbox__detail-reply-text");
-  renderRichText(text, m.message || "");
+  renderRichText(text, m.message || "", m.media);
   main.appendChild(text);
   row.appendChild(main);
   return row;
@@ -3038,7 +3221,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     }
 
     const content = el("div", "shoutbox-detail__content");
-    renderRichText(content, m.message || "");
+    renderRichText(content, m.message || "", m.media);
     cardCol.appendChild(content);
     grid.appendChild(cardCol);
 

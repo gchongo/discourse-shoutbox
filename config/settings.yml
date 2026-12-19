@@ -25,6 +25,7 @@ shoutbox:
     default: 200
     min: 20
     max: 500
+    client: true
     depends_on:
       - "shoutbox_enabled"
   shoutbox_messages_displayed:

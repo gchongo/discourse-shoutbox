@@ -3,9 +3,15 @@
 class ShoutboxMessageSerializer < ::ApplicationSerializer
   attributes :id, :message, :color, :created_at, :can_delete, :can_edit,
              :like_count, :liked, :edited, :pinned, :views,
-             :reply_to_id, :reply_count, :reply_to_username, :tags
+             :reply_to_id, :reply_count, :reply_to_username, :tags, :media
 
   has_one :user, serializer: ::BasicUserSerializer, embed: :objects
+
+  # upload:// short url => { url, width, height } for this message's images —
+  # the controller resolves a whole batch in one query and hands the slice in
+  def media
+    instance_options[:media] || {}
+  end
 
   def can_delete
     return false if scope.blank? || scope.user.blank?

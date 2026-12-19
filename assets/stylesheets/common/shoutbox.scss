@@ -2645,6 +2645,13 @@
   cursor: zoom-in;
 }
 
+// The serializer sends each upload's pixel size, so the image box is reserved
+// before the file decodes; until then it reads as a tinted placeholder, not a
+// hole
+.shoutbox__image:not(.is-loaded) {
+  background: var(--jt-surface-sunken, var(--primary-very-low));
+}
+
 .shoutbox__media--grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

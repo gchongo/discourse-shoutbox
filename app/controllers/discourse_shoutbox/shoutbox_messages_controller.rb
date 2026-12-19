@@ -292,8 +292,45 @@ module DiscourseShoutbox
         else
           [records]
         end
-      result = list.map { |record| ShoutboxMessageSerializer.new(record, scope: guardian, root: false).as_json }
+      media = upload_media(list)
+      result =
+        list.map do |record|
+          ShoutboxMessageSerializer.new(
+            record,
+            scope: guardian,
+            root: false,
+            media: media[record.id] || {},
+          ).as_json
+        end
       records.is_a?(Array) || records.is_a?(ActiveRecord::Relation) ? result : result.first
+    end
+
+    # Every upload:// image of the batch in ONE query: record id => { short url
+    # => { url, width, height } }. The client uses the pixel size to reserve
+    # the image box before the file decodes.
+    def upload_media(records)
+      sha1s = {}
+      records.each do |record|
+        record.message.to_s.scan(ShoutboxMessage::UPLOAD_SHORT_URL_RE).each do |url|
+          sha1s[url] ||= Upload.sha1_from_short_url(url)
+        end
+      end
+      return {} if sha1s.empty?
+
+      uploads =
+        Upload
+          .where(sha1: sha1s.values.uniq)
+          .pluck(:sha1, :url, :width, :height)
+          .to_h { |sha1, url, width, height| [sha1, { url: url, width: width, height: height }] }
+
+      records.each_with_object({}) do |record, out|
+        found =
+          record.message.to_s.scan(ShoutboxMessage::UPLOAD_SHORT_URL_RE).uniq.filter_map do |url|
+            upload = uploads[sha1s[url]]
+            [url, upload] if upload
+          end
+        out[record.id] = found.to_h unless found.empty?
+      end
     end
 
     # Only accept hex color strings; anything else is dropped. Posting with a
