@@ -613,28 +613,31 @@ function renderAttachments(widget, onChange) {
 // carousel used to stay behind for good.
 const PHONE_SLIDES = window.matchMedia("(width < 40rem)");
 const carousels = new Map(); // media block → its refresh function
+const carouselObservers = new WeakMap(); // media block → its track's observer
 let carouselListenersBound = false;
 
-function trackCarousel(wrap, refresh) {
-  // rows are rebuilt rather than patched: forget the carousels that left
+// A rebuilt or unmounted row has left the document: forget it, and stop
+// watching its track
+function forgetCarouselsLeft() {
   carousels.forEach((_, el) => {
     if (!el.isConnected) {
+      carouselObservers.get(el)?.disconnect();
       carousels.delete(el);
     }
   });
+}
+
+function trackCarousel(wrap, refresh) {
+  // rows are rebuilt rather than patched: forget the carousels that left
+  forgetCarouselsLeft();
   carousels.set(wrap, refresh);
   if (carouselListenersBound) {
     return;
   }
   carouselListenersBound = true;
   const run = () => {
-    carousels.forEach((fn, el) => {
-      if (el.isConnected) {
-        fn();
-      } else {
-        carousels.delete(el);
-      }
-    });
+    forgetCarouselsLeft();
+    carousels.forEach((fn) => fn());
   };
   window.addEventListener("resize", run, { passive: true });
   PHONE_SLIDES.addEventListener("change", run);
@@ -753,6 +756,28 @@ function buildMediaBlock(items) {
   });
   wrap.appendChild(track);
   trackCarousel(wrap, refresh);
+
+  // Whether the arrows show is read off the track's widths — and those are 0
+  // for as long as the block has no layout: built inside a collapsed panel,
+  // shown again after its images have loaded. No scroll, resize or load
+  // event marks the moment it gets a layout, so the track's own size is
+  // watched and any width change re-runs the check (a hidden → shown one, a
+  // sidebar opening). Height changes are syncHeight's own doing and are
+  // skipped, so the observer never reacts to itself — and that is also why
+  // syncHeight runs on the next frame rather than in here: a size changed
+  // inside the callback would re-trigger it in the same frame, which the
+  // browser reports as a loop.
+  let seenWidth = 0;
+  const observer = new ResizeObserver(() => {
+    const width = track.clientWidth;
+    if (width !== seenWidth) {
+      seenWidth = width;
+      updateArrows();
+      requestAnimationFrame(syncHeight);
+    }
+  });
+  observer.observe(track);
+  carouselObservers.set(wrap, observer);
 
   const step = (d) =>
     track.scrollBy({ left: d * stepWidth(), behavior: scrollBehavior() });
@@ -1041,11 +1066,6 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
     if (openMenuState && rootEl.contains(openMenuState.menu)) {
       closeMenu();
     }
-    carousels.forEach((_, el) => {
-      if (rootEl.contains(el)) {
-        carousels.delete(el);
-      }
-    });
     // what the widget built goes with it too: the mount node is left as it
     // was found, so it can be mounted again (a leftover board would fail the
     // auto-mount's "already has a board" check for good)
@@ -1057,6 +1077,8 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
       rootEl.replaceChildren();
       rootEl.classList.remove("shoutbox", "shoutbox--panel");
     }
+    // their rows are gone now — the carousels among them go with them
+    forgetCarouselsLeft();
   };
 
   widgets.add(widget);
@@ -1278,7 +1300,7 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
     "shoutbox__stat-btn jt-card__stat shoutbox__comment-btn"
   );
   commentBtn.type = "button";
-  commentBtn.innerHTML = iconHTML("far-comment");
+  commentBtn.appendChild(statIcon("far-comment"));
   if (m.reply_count > 0) {
     commentBtn.appendChild(el("span", "number", String(m.reply_count)));
   }
@@ -1375,15 +1397,23 @@ function onCardClick(event, li, m) {
   DiscourseURL.routeTo(`/shoutbox/m/${m.id}`);
 }
 
+// An interactive stat's icon sits in a span of its own: the hover / press
+// tint is painted behind the icon alone (see .shoutbox__stat-icon), while
+// the button keeps its whole slot as the hit area
+function statIcon(name) {
+  const wrap = el("span", "shoutbox__stat-icon");
+  wrap.innerHTML = iconHTML(name);
+  return wrap;
+}
+
 // Solid heart once liked — Discourse's own like-state icon — and the button
 // reads as a toggle to assistive tech.
 function renderLikeBtn(btn, m) {
   const liked = !!m.liked;
-  btn.innerHTML =
-    iconHTML(liked ? "heart" : "far-heart") +
-    (m.like_count > 0
-      ? '<span class="number">' + m.like_count + "</span>"
-      : "");
+  btn.replaceChildren(statIcon(liked ? "heart" : "far-heart"));
+  if (m.like_count > 0) {
+    btn.appendChild(el("span", "number", String(m.like_count)));
+  }
   btn.classList.toggle("is-liked", liked);
   btn.title = i18n(liked ? "shoutbox.unlike" : "shoutbox.like");
   btn.setAttribute("aria-label", btn.title);
@@ -3558,9 +3588,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
     cBtn.type = "button";
     cBtn.title = i18n("shoutbox.comment");
     cBtn.setAttribute("aria-label", i18n("shoutbox.comment"));
-    cBtn.innerHTML =
-      iconHTML("far-comment") +
-      `<span class="number">${m.reply_count || 0}</span>`;
+    cBtn.replaceChildren(
+      statIcon("far-comment"),
+      el("span", "number", String(m.reply_count || 0))
+    );
     cBtn.addEventListener("click", () => openReplyModal(null, m));
     stats.appendChild(cBtn);
     // like — toggled from here too, not only read
@@ -3992,6 +4023,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       // what the page built goes with it too: the mount node is left as found
       rootEl.replaceChildren();
       rootEl.classList.remove("shoutbox-page-grid");
+      forgetCarouselsLeft();
     },
   };
 }
