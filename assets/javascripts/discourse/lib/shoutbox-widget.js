@@ -279,7 +279,15 @@ export function preloadShoutbox(appContainer) {
 // MessageBus echo later finds the id already known and no-ops — no double
 // counts, no double rows.
 function applyNewReply(m) {
-  if (!m || messages.has(m.id)) {
+  if (!m) {
+    return;
+  }
+  if (messages.has(m.id)) {
+    // the live echo outran this answer (the server publishes before it
+    // renders): the count and the rows are in already — what only the
+    // answer knows is that this is the viewer's own post, so the page
+    // makes sure it is on screen
+    widgets.forEach((w) => w.insertReplyRow?.(m, { own: true }));
     return;
   }
   if (m.reply_to_id && messages.has(m.reply_to_id)) {
@@ -3465,6 +3473,27 @@ export function mountShoutboxDetail(rootEl, { id }) {
   // replies render below the compose row
   const listEl = el("div", "shoutbox__detail-list");
   wrap.appendChild(listEl);
+  // The legacy theme component (26) still listens to the same live channel
+  // on this page: 150ms after a reply is created it looks for the reply's
+  // card and, finding none, adds one of its own — a clone of the parent's,
+  // in a branch of its own, beside the card this page builds once the
+  // branch opens. A reply whose branch is closed is registered here but has
+  // no card yet, so a short-lived stand-in carrying the reply's data-id
+  // answers that look-up instead. It sits outside the list: this page's own
+  // look-ups are scoped to the list and never meet it.
+  const marks = el("div", "shoutbox__detail-marks");
+  marks.hidden = true;
+  wrap.appendChild(marks);
+  const markKnown = (m) => {
+    if (m?.id == null) {
+      return;
+    }
+    const mark = el("span", "shoutbox__detail-mark");
+    mark.dataset.id = m.id;
+    marks.appendChild(mark);
+    // the legacy look-up happens 150ms after the event
+    setTimeout(() => mark.remove(), 2000);
+  };
   // a detail card is an <article>: its containers also hold the "Show
   // replies" buttons, so they are not lists
   const detailRow = (m) => buildRow(widget, m, { tag: "article" });
@@ -3688,6 +3717,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (state.destroyed || !m?.reply_to_id) {
         return;
       }
+      markKnown(m);
       const rootId = Number(id);
       const isRootReply = m.reply_to_id === rootId;
       const parentRow = isRootReply
@@ -3697,6 +3727,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
         return; // reply to something outside this conversation
       }
       if (currentReplies.some((r) => r.id === m.id)) {
+        if (own && !isRootReply) {
+          // the live echo registered this reply while its branch was
+          // closed — the POST answer is what makes it the viewer's own
+          revealReply(m);
+        }
         return; // bus echo after the POST-path insert
       }
       currentReplies.push(m);
@@ -3930,6 +3965,61 @@ export function mountShoutboxDetail(rootEl, { id }) {
     });
     toggleLabels.set(m.id, setLabel);
     return row;
+  };
+
+  // open the replies branch of a comment whose card is on screen — built
+  // in place, with the toggle row first when the comment had none
+  const openBranch = (commentId) => {
+    const li = listEl.querySelector(`[data-id="${commentId}"]`);
+    if (!li) {
+      return; // the comment sits in a branch of its own that is closed
+    }
+    let toggle = li.nextElementSibling;
+    if (!toggle?.classList.contains("shoutbox__replies-more")) {
+      toggle = buildToggle(currentReplies.find((r) => r.id === commentId));
+      if (!toggle) {
+        return;
+      }
+      li.after(toggle);
+    }
+    const branch = toggle.nextElementSibling;
+    if (
+      expandedBranches.has(commentId) &&
+      branch?.classList.contains("shoutbox__replies-branch")
+    ) {
+      return; // open already
+    }
+    expandBranch(commentId, toggle);
+  };
+
+  // bring a registered reply's card on screen: its branch, the one its
+  // parent sits in, and so on up to the first card that shows. For the
+  // viewer's own reply when the live echo registered it before the POST
+  // answer came — that answer is what tells it is theirs.
+  const revealReply = (m) => {
+    // ancestors with no card on screen, nearest first — each one waits in
+    // the closed branch of the one before it
+    const closed = [];
+    let at = m;
+    while (closed.length < 32) {
+      const parentId = at.reply_to_id;
+      if (!parentId || parentId === Number(id)) {
+        break;
+      }
+      const parentNode = currentReplies.find((r) => r.id === parentId);
+      if (!parentNode) {
+        break; // outside this conversation
+      }
+      if (!listEl.querySelector(`[data-id="${parentId}"]`)) {
+        closed.push(parentNode);
+      }
+      at = parentNode;
+    }
+    // opened top-down: a branch only opens once its comment's card exists
+    for (const node of closed.reverse()) {
+      openBranch(node.reply_to_id);
+    }
+    openBranch(m.reply_to_id);
   };
 
   // a branch container — its indent and thread spine live in the stylesheet
