@@ -46,3 +46,13 @@ shoutbox:
     max: 60
     depends_on:
       - "shoutbox_enabled"
+  # a #word the site has no tag for yet: who may introduce it as a site tag
+  shoutbox_new_tags:
+    default: "site"
+    type: enum
+    choices:
+      - site
+      - everyone
+      - existing
+    depends_on:
+      - "shoutbox_enabled"

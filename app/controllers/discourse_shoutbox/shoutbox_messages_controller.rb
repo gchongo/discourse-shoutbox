@@ -7,6 +7,9 @@ module DiscourseShoutbox
     before_action :ensure_shoutbox_enabled
     before_action :ensure_logged_in, only: %i[create update destroy like pin upload]
 
+    # how many of the hottest moments the sidebar card gets to page through
+    POPULAR_DISPLAYED = 20
+
     # HTML requests (GET /shoutbox) serve the Ember app shell — the frontend
     # route-map turns the URL into the full-page board. JSON requests get data.
     def index
@@ -15,6 +18,16 @@ module DiscourseShoutbox
       else
         render "default/empty"
       end
+    end
+
+    # The sidebar's "Popular" card: top-level moments by heat, best first —
+    # likes and replies weigh, age fades them (ShoutboxMessage.popular).
+    def popular
+      return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
+
+      render json: {
+        messages: serialize_messages(ShoutboxMessage.popular(limit: POPULAR_DISPLAYED)),
+      }
     end
 
     # Single message + its replies — powers the /shoutbox/m/:id detail page.
@@ -49,7 +62,8 @@ module DiscourseShoutbox
     def list
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
-      @tag_filter = params[:tag].to_s.presence
+      # stored tag names are the lower-cased hashtags
+      @tag_filter = params[:tag].to_s.presence&.downcase
 
       base =
         if @tag_filter
@@ -78,10 +92,10 @@ module DiscourseShoutbox
           (top + replies).sort_by(&:id)
         end
 
-      render json: {
-        messages: serialize_messages(messages),
-        viewer: viewer_payload,
-      }
+      payload = { messages: serialize_messages(messages), viewer: viewer_payload }
+      # a tag view also learns which site tag it is showing
+      payload[:tag] = site_tag(@tag_filter) if @tag_filter
+      render json: payload
     end
 
     def create
@@ -103,7 +117,7 @@ module DiscourseShoutbox
         message.reply_to_id = ShoutboxMessage.find_by(id: reply_to_id)&.id
       end
 
-      if message.save
+      if save_with_tags(message)
         serialized = serialize_messages(message)
         MessageBus.publish(
           DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
@@ -181,7 +195,7 @@ module DiscourseShoutbox
       message.message = params[:message].to_s.strip
       message.edited_at = Time.zone.now
 
-      if message.save
+      if save_with_tags(message)
         serialized = serialize_messages(message)
         MessageBus.publish(
           DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
@@ -272,6 +286,30 @@ module DiscourseShoutbox
 
     def ensure_shoutbox_enabled
       raise Discourse::InvalidAccess unless DiscourseShoutbox.enabled?
+    end
+
+    # Saves a message whose text just changed. Its #tags are resolved against
+    # the site's tags first, in the same transaction as the save: a tag
+    # created for this message is rolled back with it when the message does
+    # not save. False when the message failed validation.
+    def save_with_tags(message)
+      ShoutboxMessage.transaction do
+        message.assign_tags(guardian)
+        message.save!
+      end
+      true
+    rescue ActiveRecord::RecordInvalid
+      false
+    end
+
+    # The site tag behind a tag view — its name as the site spells it, its
+    # page and how many topics carry it. Nil for a #word the site has no tag
+    # for: there is no tag page to show then.
+    def site_tag(name)
+      tag = Tag.find_by_name(name)
+      return nil unless tag && guardian.can_see_tag?(tag)
+
+      { name: tag.name, url: tag.url, topic_count: tag.topic_count }
     end
 
     def viewer_payload

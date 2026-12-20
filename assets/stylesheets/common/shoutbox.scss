@@ -411,6 +411,130 @@
   border-radius: var(--shoutbox-radius);
 }
 
+// The tag view (/shoutbox?tag=x for one of the site's tags): the tag, a link
+// to its page on the forum and the latest topics carrying it. The first
+// block of the timeline under the composer and framed like it — a card to
+// read, not a message card: no pointer and no hover tint on the card itself.
+.shoutbox__tagview {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.shoutbox__tagview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+// the tag's name, in the heading voice of the sidebar card titles
+.shoutbox__tagview-name {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  color: var(--shoutbox-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+// "13 topics": where the tag lives on the forum
+.shoutbox__tagview-link {
+  @include shoutbox-text-link;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.35em;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+  white-space: nowrap;
+
+  .d-icon {
+    font-size: 0.85em;
+  }
+}
+
+.shoutbox__tagview-topics {
+  display: flex;
+  flex-direction: column;
+}
+
+// a topic of the tag — one line: the title gives way, the date keeps its
+// place — in the sidebar's menu-row recipe (row radius, hover tint, pressed
+// tint on the way down)
+.shoutbox__tagview-topic {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0.4rem 0.5rem;
+  color: var(--shoutbox-text);
+  border-radius: var(--shoutbox-radius-control);
+  transition:
+    background-color var(--shoutbox-motion),
+    color var(--shoutbox-motion);
+
+  & + & {
+    margin-top: var(--space-half);
+  }
+
+  &:hover,
+  &:focus-visible {
+    background: var(--shoutbox-hover);
+    color: var(--shoutbox-text);
+  }
+
+  &:active {
+    background: var(--shoutbox-pressed);
+  }
+}
+
+.shoutbox__tagview-topic-title {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--shoutbox-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shoutbox__tagview-topic-meta {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.shoutbox__tagview-topic-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2em;
+
+  .d-icon {
+    font-size: 0.9em;
+    color: var(--shoutbox-subtle);
+  }
+}
+
 .shoutbox__login {
   display: block;
   padding: var(--space-2) 0;
@@ -1974,7 +2098,7 @@ html.shoutbox-layer-open {
   }
 }
 
-// "What's new": latest moments as one-line excerpts — the theme's menu-row
+// "Popular": the hottest moments as one-line excerpts — the theme's menu-row
 // recipe (row radius, hover tint, pressed tint on the way down)
 .shoutbox-side__excerpt-row {
   display: flex;
@@ -2026,6 +2150,42 @@ html.shoutbox-layer-open {
   color: var(--shoutbox-subtle);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+// the head line of a "Popular" row: who wrote it, then the numbers that put
+// it on the list (likes, replies — only the non-zero ones). The name gives
+// way first; the numbers keep their place
+.shoutbox-side__excerpt-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+
+  .shoutbox-side__excerpt-meta {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+}
+
+.shoutbox-side__excerpt-stats {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.shoutbox-side__excerpt-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2em;
+
+  .d-icon {
+    font-size: 0.9em;
+    color: var(--shoutbox-subtle);
+  }
 }
 
 .shoutbox-side__excerpt {
@@ -2529,8 +2689,8 @@ html.shoutbox-layer-open {
     height: 200px;
   }
 
-  // the composer card takes the theme's phone card padding
-  .shoutbox--page > .shoutbox__foot {
+  // the composer card and a tag view's card take the theme's phone card padding
+  :is(.shoutbox--page > .shoutbox__foot, .shoutbox__tagview) {
     padding: var(--space-3) var(--space-4);
   }
 

@@ -21,9 +21,51 @@ class ShoutboxMessage < ActiveRecord::Base
   # Newest first; the controller reverses for display.
   scope :recent, -> { order(id: :desc) }
 
-  # #tags are parsed out of the message text itself (memos-style): the text
-  # keeps them, the column powers the tag filter and the tags side card.
-  before_validation :extract_tags
+  # ── "Popular" ranking (the sidebar card) ──────────────────────────────────
+  # A moment is as hot as the likes and replies it has, faded by its age:
+  # every POPULAR_HALF_LIFE it keeps half of its score, so an old favourite
+  # sinks behind a new one people are responding to now. Views are left out
+  # on purpose — they count feed impressions, which say how long a moment
+  # has been on screen, not how good it is. Moments without likes or replies
+  # score 0 and trail newest-first, so the list is never shorter than the
+  # board itself. Only top-level moments are ranked: a reply is reached
+  # through the moment it answers.
+  POPULAR_LIKE_WEIGHT = 3
+  POPULAR_REPLY_WEIGHT = 2
+  POPULAR_HALF_LIFE = 30 * 24 * 60 * 60 # seconds
+  POPULAR_CANDIDATES = 500 # newest moments looked at — the table is bounded
+
+  def self.popular(limit:)
+    now = Time.current.to_f
+    scored =
+      where(reply_to_id: nil)
+        .order(id: :desc)
+        .limit(POPULAR_CANDIDATES)
+        .pluck(:id, :created_at, :like_count, :replies_count)
+        .map do |id, created_at, likes, replies|
+          age = [now - created_at.to_f, 0.0].max
+          fade = 0.5**(age / POPULAR_HALF_LIFE)
+          heat =
+            (likes * POPULAR_LIKE_WEIGHT + replies * POPULAR_REPLY_WEIGHT) *
+              fade
+          [heat, id]
+        end
+
+    # hottest first; equals go to the newer moment
+    ids =
+      scored
+        .sort_by { |heat, id| [-heat, -id] }
+        .first(limit)
+        .map { |_heat, id| id }
+    ranked = where(id: ids).index_by(&:id)
+    ids.filter_map { |id| ranked[id] }
+  end
+
+  # #tags live in the message text itself (memos-style) and are the site's
+  # tags: the column holds the names the site accepts for it (.resolve_tags)
+  # and powers the tag filter and the tags side card. The controller fills it
+  # right before a save that changed the text (assign_tags); the saves that
+  # only move a counter leave it alone.
 
   # Keep upload_references in sync with the upload:// short urls embedded in
   # the message text. Without a reference row, core's hourly CleanUpUploads
@@ -45,6 +87,58 @@ class ShoutboxMessage < ActiveRecord::Base
 
   def self.extract_tags(text)
     text.to_s.scan(TAG_RE).flatten.map(&:downcase).uniq.first(10)
+  end
+
+  # Which of a text's #words are tags, as the site sees it. A name the site
+  # already has is that tag (the column keeps the lower-cased hashtag; a
+  # hidden tag — one of a staff-only tag group — is not this visitor's to
+  # use). A name the site lacks becomes a new site tag when the visitor may
+  # create one: by the site's own rule for topics (create tag allowed
+  # groups), or for everyone / for nobody per shoutbox_new_tags. Whatever is
+  # not accepted stays plain text in the message. With tagging switched off
+  # on the site every #word is kept as a board-only tag, as before the two
+  # were connected.
+  def self.resolve_tags(names, guardian)
+    names = names.map(&:downcase).uniq
+    return names unless SiteSetting.tagging_enabled
+
+    names.filter_map do |name|
+      if (tag = Tag.find_by_name(name))
+        next guardian.can_see_tag?(tag) ? name : nil
+      end
+
+      name if may_create_tag?(guardian) && create_site_tag(name)
+    end
+  end
+
+  def self.may_create_tag?(guardian)
+    case SiteSetting.shoutbox_new_tags
+    when "everyone"
+      true
+    when "existing"
+      false
+    else
+      guardian.can_create_tag?
+    end
+  end
+
+  # A new site tag under this name — unless the site would not keep the name
+  # as spelled (too long, or characters its tag rules clean up) or the name
+  # is reserved: false then, and nothing is created.
+  def self.create_site_tag(name)
+    return false if DiscourseTagging.clean_tag(name) != name
+
+    Tag.create!(name: name)
+    true
+  rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
+    false
+  end
+
+  # The text just changed (new message, edit): re-read its tags. Runs in the
+  # same transaction as the save, so a tag created for this message is
+  # rolled back with it when the message does not save.
+  def assign_tags(guardian)
+    self.tags = self.class.resolve_tags(self.class.extract_tags(message), guardian)
   end
 
   # Every message id in the tree rooted at root_id — replies nest, and the
@@ -87,10 +181,6 @@ class ShoutboxMessage < ActiveRecord::Base
     if visible.length > SiteSetting.shoutbox_max_length
       errors.add(:message, :too_long, count: SiteSetting.shoutbox_max_length)
     end
-  end
-
-  def extract_tags
-    self.tags = self.class.extract_tags(message)
   end
 
   # Keeps the table bounded: removes everything below the newest N messages.

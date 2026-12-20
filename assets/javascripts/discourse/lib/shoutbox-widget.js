@@ -65,13 +65,40 @@ let lastSeenId = 0;
 let pollTimer = null;
 let permalinkHandled = false;
 let tagFilter = null;
+// bumped by switchView every time the page shows another view: a request
+// that was already out belongs to the view that asked for it
+let viewSeq = 0;
 let busStarted = false;
 let editing = null; // { id } while a message is being edited
 let emojiMap = null;
 let emojiPromise = null;
 let tagListPromise = null;
+// The site's own tags behind the # suggestions — the list the topic
+// composer's # searches too (/tags/filter/search), most used first, pulled
+// once per session. The board's tags are the site's: once the site refused
+// the search (tagging switched off) it suggests its own list again.
+let siteTags = [];
+let siteTagsPromise = null;
+let siteTagsAt = 0;
+let siteTagsRefused = false;
+// The site tag behind a /shoutbox?tag= view, as the feed payload names it:
+// null until the feed answers, and for a #word the site has no tag for
+let siteTagInfo = null;
+// The tags of the message on the render stack (renderRichText): a #word is
+// a link only when the server accepted it as one of them
+let renderTags = new Set();
 let searchQuery = ""; // sidebar search box filters the feed client-side
-let whatsNewExpanded = false; // sidebar "What's new" card toggle
+// the sidebar's "Popular" card: the hottest moments, best first, straight
+// from /shoutbox/popular.json — fetched when the first side column renders
+// and again when an event changes the scores. POPULAR_STEP rows are on
+// screen; each "Show more" adds one step further down the ranking.
+const POPULAR_STEP = 5;
+let popular = [];
+let popularPromise = null;
+let popularStarted = false;
+let popularLoaded = false;
+let popularShown = POPULAR_STEP;
+let popularTimer = null;
 // discourse-follow state for the sidebar's suggested members (username -> bool)
 const followState = new Map();
 const followBusy = new Set();
@@ -203,7 +230,33 @@ function handlePermalink() {
   }, 300);
 }
 
+// The page shows one view at a time: the whole feed, or the moments of one
+// tag (/shoutbox?tag=x). A mount for another view than the store holds
+// starts that view over — the stored messages are the old view's, and so is
+// any request still in flight (loadMessages drops its answer). Leaving the
+// page hands the store back to the plain feed.
+function switchView(tag) {
+  if (tag === tagFilter) {
+    return;
+  }
+  tagFilter = tag;
+  siteTagInfo = null;
+  viewSeq += 1;
+  loaded = false;
+  loading = false;
+  paintedCache = null;
+  lastSeenId = 0;
+  messages.clear();
+}
+
+// Whether a moment belongs to the view the page shows: any moment in the
+// plain feed, a moment carrying the tag in a tag view
+const inView = (m) => !tagFilter || (m.tags || []).includes(tagFilter);
+
 function loadMessages(afterId = 0) {
+  // the view this request belongs to (switchView): an answer that comes
+  // back after the view changed answered the old one, and is dropped
+  const seq = viewSeq;
   let qs = afterId > 0 ? `?after_id=${afterId}` : "";
   if (tagFilter) {
     qs += (qs ? "&" : "?") + `tag=${encodeURIComponent(tagFilter)}`;
@@ -211,6 +264,9 @@ function loadMessages(afterId = 0) {
   const fullLoad = afterId === 0 && !tagFilter;
   return ajax(`/shoutbox/messages.json${qs}`)
     .then((payload) => {
+      if (seq !== viewSeq) {
+        return;
+      }
       viewer = payload.viewer || viewer;
       const fresh = payload.messages || [];
       // A catch-up poll with nothing to catch up on repaints nothing: the old
@@ -219,9 +275,10 @@ function loadMessages(afterId = 0) {
         return;
       }
       loaded = true;
+      let painted = null;
       if (fullLoad) {
         writeFeedCache(payload);
-        const painted = paintedCache;
+        painted = paintedCache;
         paintedCache = null;
         if (
           painted &&
@@ -232,6 +289,16 @@ function loadMessages(afterId = 0) {
           handlePermalink();
           return;
         }
+      }
+      // a copy painted from the cache that the server no longer returns —
+      // deleted elsewhere since — goes
+      if (painted) {
+        const freshIds = new Set(fresh.map((m) => m.id));
+        painted.ids.forEach((id) => {
+          if (!freshIds.has(id)) {
+            messages.delete(id);
+          }
+        });
       }
       fresh.forEach((m) => {
         // A full load carries the truth for every message it returns, so a
@@ -245,10 +312,17 @@ function loadMessages(afterId = 0) {
         w.refresh({ animateFromId: afterId > 0 ? afterId : null })
       );
       if (afterId === 0) {
+        // a tag view learns which site tag it is showing (the catch-up
+        // polls bring moments only, and never touch the tag's card)
+        siteTagInfo = tagFilter ? payload.tag || null : null;
+        widgets.forEach(fillTagView);
         handlePermalink();
       }
     })
     .catch((e) => {
+      if (seq !== viewSeq) {
+        return;
+      }
       // allow a later mount/poll to retry
       loading = false;
       // a feed painted from the cache stays on screen — stale beats "failed"
@@ -332,6 +406,10 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
       messageBus.subscribe("/shoutbox", (data) => {
         if (data?.type === "created" && data.message) {
           const m = data.message;
+          // whatever lands moves the ranking — own posts too, whose echo is
+          // the only event the creator's page sees
+          popularStaleSoon();
+          rememberSiteTags(m);
           // dedupe FIRST: the creator's own client already applied this
           // message from the POST response (applyNewReply) — a second count
           // bump or row here would double everything
@@ -369,9 +447,11 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           if (!messages.has(m.id)) {
             return;
           }
+          rememberSiteTags(m);
           messages.set(m.id, m);
           widgets.forEach((w) => w.updateRow(m));
         } else if (data?.type === "liked") {
+          popularStaleSoon();
           const m = messages.get(data.id);
           if (m) {
             m.like_count = data.like_count;
@@ -400,7 +480,13 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           loading = false;
           loaded = false;
           startShared();
-        } else if (data?.type === "deleted" && messages.has(data.id)) {
+        } else if (data?.type === "deleted") {
+          // a deletion moves the ranking even when the message is not on
+          // this page (a hot one older than the feed's window)
+          popularStaleSoon();
+          if (!messages.has(data.id)) {
+            return;
+          }
           const dead = messages.get(data.id);
           messages.delete(data.id);
           // settle the parent's count ONCE, before any row goes: several
@@ -436,6 +522,11 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           catchUp();
         }
       }, 60000);
+    }
+
+    // the site's tags are what # suggests: have them in before the first #
+    if (viewer?.can_post) {
+      loadSiteTags();
     }
   }
 
@@ -473,6 +564,8 @@ const EMOJI_SPLIT = /(:[a-zA-Z0-9_+-]+:)/g;
 const EMOJI_SHORTCODE_RE = /:[a-zA-Z0-9_+-]+:/;
 const MENTION_SPLIT = /(@[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)/g;
 const TAG_SPLIT = /(#[a-zA-Z0-9_-]+)/g;
+// a name a hashtag can spell — what the server counts as a tag
+const TAG_NAME_RE = /^[a-zA-Z0-9_-]{1,40}$/;
 const QUOTE_SPLIT = /(\[quote(?:="([^"]*)")?\]([\s\S]*?)\[\/quote\])/g;
 const MD_SPLIT = /(\*\*[^*]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
 
@@ -492,15 +585,19 @@ const appendTextWithMentions = (parent, text) => {
   });
 };
 
+// A #word is a link only when the server accepted it as one of the
+// message's tags — the site's tags (ShoutboxMessage.resolve_tags). The text
+// keeps any other #word as plain text.
 function appendTextWithTag(parent, text) {
   text.split(TAG_SPLIT).forEach((part) => {
     if (!part) {
       return;
     }
     const m = part.match(/^#([a-zA-Z0-9_-]+)$/);
-    if (m) {
+    const name = m && m[1].toLowerCase();
+    if (name && renderTags.has(name)) {
       const a = makeLink(
-        `/shoutbox?tag=${encodeURIComponent(m[1].toLowerCase())}`,
+        `/shoutbox?tag=${encodeURIComponent(name)}`,
         "shoutbox__tag"
       );
       a.textContent = part;
@@ -552,28 +649,37 @@ const appendTextWithEmoji = (parent, text) => {
 
 // Quote blocks first, then line-level markdown, then the inline chain.
 // `media` (the serializer's upload:// short url → { url, width, height })
-// reserves each image's box before the file decodes.
-function renderRichText(parent, text, media = null) {
-  text.split(QUOTE_SPLIT).forEach((part) => {
-    if (!part) {
-      return;
-    }
-    const q =
-      part.match(/^\[quote="([^"]*)"\]([\s\S]*)\[\/quote\]$/) ||
-      part.match(/^\[quote\]([\s\S]*)\[\/quote\]$/);
-    if (q) {
-      const bq = el("blockquote", "shoutbox__quote");
-      if (q[1]) {
-        bq.appendChild(el("div", "shoutbox__quote-author", `@${q[1]}`));
+// reserves each image's box before the file decodes. `tags` are the
+// message's own (the serializer's): they decide which #words are links.
+// Rendering is synchronous, so the set rides in a module variable down the
+// chain (appendTextWithTag) instead of a parameter on six functions.
+function renderRichText(parent, text, media = null, tags = []) {
+  const outer = renderTags;
+  renderTags = new Set(tags || []);
+  try {
+    text.split(QUOTE_SPLIT).forEach((part) => {
+      if (!part) {
+        return;
       }
-      const body = el("div", "shoutbox__quote-body");
-      renderRichText(body, q[2].trim(), media);
-      bq.appendChild(body);
-      parent.appendChild(bq);
-      return;
-    }
-    renderLines(parent, part, media);
-  });
+      const q =
+        part.match(/^\[quote="([^"]*)"\]([\s\S]*)\[\/quote\]$/) ||
+        part.match(/^\[quote\]([\s\S]*)\[\/quote\]$/);
+      if (q) {
+        const bq = el("blockquote", "shoutbox__quote");
+        if (q[1]) {
+          bq.appendChild(el("div", "shoutbox__quote-author", `@${q[1]}`));
+        }
+        const body = el("div", "shoutbox__quote-body");
+        renderRichText(body, q[2].trim(), media, tags);
+        bq.appendChild(body);
+        parent.appendChild(bq);
+        return;
+      }
+      renderLines(parent, part, media);
+    });
+  } finally {
+    renderTags = outer;
+  }
 }
 
 // Resolve an image markdown URL to a safe src: Discourse upload:// short
@@ -950,7 +1056,9 @@ function renderInline(parent, text) {
 
 // ── widget ───────────────────────────────────────────────────────────────────
 
-export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
+// `tag` is the tag view to show (the page component hands over the route's
+// ?tag=); left out, a page reads it from the address itself.
+export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   const widget = { rootEl, variant, els: {}, destroyed: false };
 
   // Page variant: the host becomes a two-column grid (memos-style) holding
@@ -958,13 +1066,22 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   // card.
   let mount;
   if (variant === "page") {
-    tagFilter = new URLSearchParams(window.location.search).get("tag");
+    switchView(
+      tag === undefined
+        ? new URLSearchParams(window.location.search).get("tag") || null
+        : tag || null
+    );
     tagListPromise = null;
     rootEl.classList.add("shoutbox-page-grid");
     mount = el("div", "shoutbox shoutbox--page");
     rootEl.appendChild(mount);
     widget.els.side = el("aside", "shoutbox-side");
     rootEl.appendChild(widget.els.side);
+
+    // a tag view (…?tag=x) opens its timeline with the tag's own card
+    if (tagFilter) {
+      widget.els.tagView = buildTagView();
+    }
 
     const tagsCard = el("div", "shoutbox-side__card shoutbox-side__card--tags");
     tagsCard.hidden = true;
@@ -1018,9 +1135,12 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
   if (variant === "page") {
     // X-style timeline: composer on top, feed below. The zero-height popovers
     // wrap sits right after the composer so the emoji/mention popovers anchor
-    // just underneath it.
+    // just underneath it. A tag view's card is the timeline's first block.
     mount.appendChild(foot);
     mount.appendChild(popovers);
+    if (widget.els.tagView) {
+      mount.appendChild(widget.els.tagView);
+    }
     mount.appendChild(list);
   } else {
     mount.appendChild(list);
@@ -1036,7 +1156,9 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
     // behind the comment count, in the /shoutbox/m/:id detail page
     const topLevel = [];
     for (const m of messages.values()) {
-      if (!m.reply_to_id) {
+      // a tag view lists the moments carrying its tag, whatever else the
+      // live events put in the store
+      if (!m.reply_to_id && inView(m)) {
         topLevel.push(m);
       }
     }
@@ -1059,7 +1181,7 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
 
   widget.appendRow = (m, { isNew = false, forceScroll = false } = {}) => {
     // replies never render in the feed — the detail page owns them
-    if (m.reply_to_id) {
+    if (m.reply_to_id || !inView(m)) {
       return;
     }
     hideEmptyState(widget);
@@ -1119,6 +1241,16 @@ export function mountShoutbox(rootEl, { variant = "panel" } = {}) {
     }
     // their rows are gone now — the carousels among them go with them
     forgetCarouselsLeft();
+
+    // the page took its view with it: what it stored was that view's, and
+    // another board (the home panel) must not go on showing or polling it
+    if (variant === "page" && tagFilter) {
+      switchView(null);
+      // a board still on screen elsewhere gets the whole feed back
+      if (widgets.size > 0) {
+        startShared();
+      }
+    }
   };
 
   widgets.add(widget);
@@ -1321,7 +1453,7 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   if (m.color) {
     text.style.color = m.color;
   }
-  renderRichText(text, esc(m.message), m.media);
+  renderRichText(text, esc(m.message), m.media, m.tags);
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
   // clicking ANYWHERE on the card opens the per-message detail page — the
@@ -2063,7 +2195,7 @@ function openReplyModal(widget, m, opts = {}) {
   card.appendChild(who);
 
   const content = el("div", "shoutbox__reply-content");
-  renderRichText(content, parent.message || "", parent.media);
+  renderRichText(content, parent.message || "", parent.media, parent.tags);
   card.appendChild(content);
 
   const replyingTo = i18n("shoutbox.replying_to", {
@@ -2611,9 +2743,9 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
   return icons;
 }
 
-// # tag button: inserts "#" at the cursor and suggests existing tags (tags
-// are #word tokens in the message text itself; the list comes from the cached
-// /shoutbox/tags.json the sidebar also uses)
+// # tag button: inserts "#" at the cursor and suggests tags (tags are #word
+// tokens in the message text itself). The suggestions are the site's own
+// tags — what the topic composer's # offers too (searchSiteTags).
 function buildTagButton(ta, host) {
   const btn = el(
     "button",
@@ -2650,26 +2782,28 @@ function buildTagButton(ta, host) {
     hide();
     ta.dispatchEvent(new Event("input", { bubbles: true }));
   };
+  // one ask per term: an answer that lands after the term moved on is dropped
+  let asked = 0;
   const show = (query) => {
-    loadTagList().then((tags) => {
-      if (!pop.isConnected) {
+    const seq = ++asked;
+    searchSiteTags(query).then((tags) => {
+      if (!pop.isConnected || seq !== asked) {
         return;
       }
-      const q = query.toLowerCase();
-      const matches = tags
-        .filter((tg) => !q || tg.name.toLowerCase().startsWith(q))
-        .slice(0, 8);
       pop.replaceChildren();
-      if (matches.length === 0) {
+      if (tags.length === 0) {
         hide();
         return;
       }
-      matches.forEach(({ name, count }) => {
+      tags.forEach(({ name, count }) => {
         const row = el("button", "shoutbox__tag-option");
         row.type = "button";
         row.tabIndex = -1;
         row.textContent = `#${name}`;
-        row.appendChild(el("span", "shoutbox__tag-count", String(count)));
+        // a site tag that nothing on the forum carries yet shows no number
+        if (count > 0) {
+          row.appendChild(el("span", "shoutbox__tag-count", String(count)));
+        }
         row.addEventListener("click", () => pick(name));
         pop.appendChild(row);
       });
@@ -2771,33 +2905,60 @@ function renderSide(widget) {
     widget.els.searchCard = card;
   }
 
-  // "What's new": latest moments as one-line excerpts, click jumps to the row
-  const latest = [...messages.values()]
-    .filter((m) => !m.reply_to_id)
-    .sort((a, b) => b.id - a.id);
-  const whatsNew = el("div", "shoutbox-side__card");
-  whatsNew.appendChild(
-    el("div", "shoutbox-side__title", i18n("shoutbox.side_whats_new"))
+  // "Popular": the hottest moments as one-line excerpts, best first. The list
+  // is the server's ranking (likes and replies, faded by age) — it is fetched
+  // on the first render that has a side column and again when scores change
+  if (!popularStarted) {
+    loadPopular();
+  }
+  const popularCard = el("div", "shoutbox-side__card");
+  popularCard.appendChild(
+    el("div", "shoutbox-side__title", i18n("shoutbox.side_popular"))
   );
-  const shown = latest.slice(0, whatsNewExpanded ? 20 : 5);
-  if (shown.length === 0) {
-    whatsNew.appendChild(
-      el("div", "shoutbox-side__text", i18n("shoutbox.empty"))
+  const hot = popular.slice(0, popularShown);
+  if (hot.length === 0) {
+    // the first fetch is still on its way — a quiet line until it lands
+    popularCard.appendChild(
+      el(
+        "div",
+        "shoutbox-side__text",
+        i18n(popularLoaded ? "shoutbox.empty" : "shoutbox.side_popular_loading")
+      )
     );
   } else {
-    shown.forEach((m) => {
+    hot.forEach((m) => {
       // one <button> holding <span>s (laid out as blocks by the stylesheet):
       // a button may not contain divs
       const row = el("button", "shoutbox-side__excerpt-row");
       row.type = "button";
       const main = el("span", "shoutbox-side__excerpt-main");
-      main.appendChild(
+      const head = el("span", "shoutbox-side__excerpt-head");
+      head.appendChild(
         el(
           "span",
           "shoutbox-side__excerpt-meta",
           i18n("shoutbox.side_from", { username: m.user?.username || "?" })
         )
       );
+      // why it is on the list: the numbers the ranking reads, the non-zero
+      // ones only
+      const stats = el("span", "shoutbox-side__excerpt-stats");
+      const stat = (icon, n, labelKey) => {
+        const s = el("span", "shoutbox-side__excerpt-stat");
+        s.innerHTML = `${iconHTML(icon)}<span class="number">${n}</span>`;
+        s.title = i18n(labelKey, { n });
+        stats.appendChild(s);
+      };
+      if (m.like_count > 0) {
+        stat("far-heart", m.like_count, "shoutbox.side_likes");
+      }
+      if (m.reply_count > 0) {
+        stat("far-comment", m.reply_count, "shoutbox.side_replies");
+      }
+      if (stats.childElementCount > 0) {
+        head.appendChild(stats);
+      }
+      main.appendChild(head);
       const excerpt = el("span", "shoutbox-side__excerpt");
       appendExcerptContent(
         excerpt,
@@ -2810,20 +2971,23 @@ function renderSide(widget) {
       dots.innerHTML = iconHTML("ellipsis-vertical");
       row.appendChild(dots);
       row.addEventListener("click", () => jumpToMessage(widget, m.id));
-      whatsNew.appendChild(row);
+      popularCard.appendChild(row);
     });
-    if (latest.length > 5) {
+    if (popular.length > POPULAR_STEP) {
       const more = el("button", "shoutbox-side__more");
       more.type = "button";
+      // "Show less" once the whole ranking is on screen; otherwise one step
+      // further down
+      const allShown = popularShown >= popular.length;
       more.textContent = i18n(
-        whatsNewExpanded ? "shoutbox.side_show_less" : "shoutbox.side_show_more"
+        allShown ? "shoutbox.side_show_less" : "shoutbox.side_show_more"
       );
-      more.setAttribute("aria-expanded", String(whatsNewExpanded));
+      more.setAttribute("aria-expanded", String(popularShown > POPULAR_STEP));
       more.addEventListener("click", () => {
-        whatsNewExpanded = !whatsNewExpanded;
+        popularShown = allShown ? POPULAR_STEP : popularShown + POPULAR_STEP;
         widgets.forEach(renderSide);
       });
-      whatsNew.appendChild(more);
+      popularCard.appendChild(more);
     }
   }
 
@@ -2928,7 +3092,7 @@ function renderSide(widget) {
 
   const cards = [
     ...(widget.noSearch ? [] : [widget.els.searchCard]),
-    whatsNew,
+    popularCard,
     suggested,
   ];
   if (widget.els.tagsCard) {
@@ -2938,7 +3102,7 @@ function renderSide(widget) {
   side.replaceChildren(...cards);
 }
 
-// One-line plain-text excerpt for the sidebar "What's new" rows. Images drop
+// One-line plain-text excerpt for the sidebar "Popular" rows. Images drop
 // out of the text (a photo-only message shows the "[photo]" label instead).
 function excerptFor(m) {
   return (m.message || "")
@@ -2976,7 +3140,7 @@ function appendExcerptContent(parent, text) {
   }
 }
 
-// Scroll a message row into view and flash it (sidebar What's-new clicks).
+// Scroll a message row into view and flash it (sidebar "Popular" clicks).
 function jumpToMessage(widget, id) {
   const row = widget.els.list?.querySelector(`[data-id="${id}"]`);
   if (!row) {
@@ -3034,6 +3198,206 @@ function loadTagList() {
     .then((d) => d.tags || [])
     .catch(() => []);
   return tagListPromise;
+}
+
+// ── site tags ────────────────────────────────────────────────────────────────
+// The board's #tags are the site's tags. This is the list the topic
+// composer's # searches too (/tags/filter/search, empty term): every tag the
+// visitor may see, most used first — `count` is how many topics carry it on
+// the forum, the number the site shows for a tag. Only names a hashtag can
+// spell are kept. The list serves for ten minutes; a request that failed
+// (offline) is simply tried again on the next #, while a refusal (tagging
+// switched off — any 4xx) ends the asking for the session.
+const SITE_TAGS_MAX_AGE = 10 * 60 * 1000;
+
+function loadSiteTags() {
+  if (siteTagsRefused) {
+    return Promise.resolve(null);
+  }
+  // a request in flight is waited on, never doubled
+  if (siteTagsPromise) {
+    return siteTagsPromise;
+  }
+  if (Date.now() - siteTagsAt <= SITE_TAGS_MAX_AGE) {
+    return Promise.resolve(siteTags);
+  }
+  siteTagsPromise = ajax("/tags/filter/search.json", { data: { q: "" } })
+    .then((d) => {
+      siteTags = (d.results || [])
+        .map((t) => ({
+          name: String(t.name || "").toLowerCase(),
+          count: t.count || 0,
+        }))
+        .filter((t) => TAG_NAME_RE.test(t.name));
+      siteTagsAt = Date.now();
+      return siteTags;
+    })
+    .catch((e) => {
+      // the next # asks again — unless the site has no tag search to give
+      if (e?.jqXHR?.status >= 400 && e?.jqXHR?.status < 500) {
+        siteTagsRefused = true;
+        return null;
+      }
+      return [];
+    })
+    .finally(() => {
+      siteTagsPromise = null;
+    });
+  return siteTagsPromise;
+}
+
+// What a typed #term may become, most used first and an exact match ahead
+// of the rest — the site's own order. Searched anywhere in the name, as the
+// site does. The board's own tag list (/shoutbox/tags.json) stands in only
+// where the site has none to offer.
+function searchSiteTags(term) {
+  const q = term.toLowerCase();
+  return loadSiteTags().then((tags) => {
+    if (tags === null) {
+      return loadTagList().then((own) =>
+        own.filter((tg) => tg.name.includes(q)).slice(0, 8)
+      );
+    }
+    return tags
+      .filter((tg) => tg.name.includes(q))
+      .sort((a, b) => Number(b.name === q) - Number(a.name === q))
+      .slice(0, 8);
+  });
+}
+
+// A message that just landed may carry a tag the loaded list predates — the
+// visitor's own new one: it is suggested from now on, with nothing to count.
+function rememberSiteTags(m) {
+  (m?.tags || []).forEach((raw) => {
+    const name = String(raw).toLowerCase();
+    if (TAG_NAME_RE.test(name) && !siteTags.some((tg) => tg.name === name)) {
+      siteTags.push({ name, count: 0 });
+    }
+  });
+}
+
+// ── tag view ─────────────────────────────────────────────────────────────────
+// /shoutbox?tag=x for one of the site's tags: the tag, a link to its page on
+// the forum and the latest topics carrying it — the first card of the
+// timeline, ahead of the moments. For a #word the site has no tag for the
+// card never shows: the view is then the plain moment filter it always was.
+const TAG_VIEW_TOPICS = 5;
+
+function buildTagView() {
+  const card = el("section", "shoutbox__tagview");
+  card.hidden = true;
+  return card;
+}
+
+// Filled from the feed payload's `tag` (the controller's site_tag). The
+// topics come from the tag's own page, the way a visitor's tag page lists
+// them; an answer that lands after the view moved on is dropped.
+function fillTagView(widget) {
+  const card = widget.els.tagView;
+  if (!card || widget.destroyed) {
+    return;
+  }
+  const info = siteTagInfo;
+  if (!info) {
+    card.hidden = true;
+    return;
+  }
+
+  const head = el("div", "shoutbox__tagview-head");
+  head.appendChild(el("span", "shoutbox__tagview-name", `#${info.name}`));
+  if (info.url && info.topic_count > 0) {
+    const link = makeLink(info.url, "shoutbox__tagview-link");
+    link.innerHTML = iconHTML("arrow-up-right-from-square");
+    link.appendChild(
+      el("span", null, i18n("shoutbox.tag_topics", { count: info.topic_count }))
+    );
+    head.appendChild(link);
+  }
+  card.replaceChildren(head);
+  card.hidden = false;
+
+  if (!info.url || info.topic_count === 0) {
+    return;
+  }
+  const topics = el("div", "shoutbox__tagview-topics");
+  card.appendChild(topics);
+  ajax(`${info.url}.json`)
+    .then((d) => {
+      if (widget.destroyed || siteTagInfo !== info) {
+        return;
+      }
+      (d?.topic_list?.topics || [])
+        .slice(0, TAG_VIEW_TOPICS)
+        .forEach((t) => topics.appendChild(tagTopicRow(t)));
+    })
+    .catch(() => {
+      // the tag's page did not answer — the name and its link still stand
+    });
+}
+
+// One topic of the tag view: its title, then the replies it has and when it
+// last moved (the sidebar's "Popular" row look).
+function tagTopicRow(t) {
+  const row = makeLink(
+    `/t/${esc(t.slug)}/${encodeURIComponent(t.id)}`,
+    "shoutbox__tagview-topic"
+  );
+  row.appendChild(
+    el("span", "shoutbox__tagview-topic-title", String(t.title ?? ""))
+  );
+  const meta = el("span", "shoutbox__tagview-topic-meta");
+  const replies = Math.max((t.posts_count || 1) - 1, 0);
+  if (replies > 0) {
+    const stat = el("span", "shoutbox__tagview-topic-stat");
+    stat.title = i18n("shoutbox.tag_replies", { count: replies });
+    stat.innerHTML = iconHTML("far-comment");
+    stat.appendChild(el("span", "number", String(replies)));
+    meta.appendChild(stat);
+  }
+  const date = new Date(t.last_posted_at || t.created_at);
+  if (!isNaN(date.getTime())) {
+    const time = el("span", "shoutbox__tagview-topic-time");
+    time.textContent = relativeAge(date, { format: "tiny" });
+    time.title = date.toLocaleString();
+    meta.appendChild(time);
+  }
+  row.appendChild(meta);
+  return row;
+}
+
+// The sidebar's "Popular" ranking, as the server computes it. Kept for the
+// session; `fresh` asks again (the scores changed). An unanswered request
+// leaves the card empty — the next change to the scores asks again, nothing
+// here retries on its own.
+function loadPopular({ fresh = false } = {}) {
+  popularStarted = true;
+  if (fresh) {
+    popularPromise = null;
+  }
+  popularPromise ||= ajax("/shoutbox/popular.json")
+    .then((payload) => {
+      popular = (payload?.messages || []).filter((m) => !m.reply_to_id);
+      return popular;
+    })
+    .catch(() => {
+      popularPromise = null;
+      return [];
+    })
+    .finally(() => {
+      popularLoaded = true;
+      widgets.forEach(renderSide);
+    });
+  return popularPromise;
+}
+
+// A like, a reply or a deletion moved the ranking: ask again once the burst
+// is over — one request per burst, not one per click
+function popularStaleSoon() {
+  if (!popularStarted) {
+    return; // no side column has asked for the list yet
+  }
+  clearTimeout(popularTimer);
+  popularTimer = setTimeout(() => loadPopular({ fresh: true }), 2000);
 }
 
 function fillTagsCard(widget) {
@@ -3652,7 +4016,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     }
 
     const content = el("div", "shoutbox-detail__content");
-    renderRichText(content, m.message || "", m.media);
+    renderRichText(content, m.message || "", m.media, m.tags);
     cardCol.appendChild(content);
     grid.appendChild(cardCol);
     parent.appendChild(grid);
