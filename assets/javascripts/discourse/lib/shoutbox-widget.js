@@ -3494,9 +3494,31 @@ export function mountShoutboxDetail(rootEl, { id }) {
     // the legacy look-up happens 150ms after the event
     setTimeout(() => mark.remove(), 2000);
   };
-  // a detail card is an <article>: its containers also hold the "Show
-  // replies" buttons, so they are not lists
-  const detailRow = (m) => buildRow(widget, m, { tag: "article" });
+  // A detail card is an <article>: its containers also hold the "Show
+  // replies" buttons, so they are not lists. `depth` is the card's distance
+  // from the page's message (0 = a direct comment). Every reply card carries
+  // the l2 class whatever its level — the stylesheet indents a whole branch
+  // once, like X — so a card from the SECOND nested level on says whom it
+  // answers, where the indent no longer does.
+  const detailRow = (m, depth = 0) => {
+    const li = buildRow(widget, m, { tag: "article" });
+    li.classList.add(`shoutbox__reply-${depth ? "l2" : "l1"}`);
+    li.dataset.depth = String(depth);
+    if (depth >= 2 && m.reply_to_username) {
+      const content = li.querySelector(".shoutbox__card-main-col");
+      content?.insertBefore(
+        el(
+          "div",
+          "shoutbox__reply-to",
+          i18n("shoutbox.replying_to", {
+            username: m.reply_to_username,
+          })
+        ),
+        content.querySelector(".shoutbox__body")
+      );
+    }
+    return li;
+  };
 
   ta.addEventListener("input", update);
 
@@ -3738,11 +3760,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (!messages.has(m.id)) {
         messages.set(m.id, m);
       }
-      const card = (depth) => {
-        const li = detailRow(m);
-        li.classList.add(`shoutbox__reply-${depth}`);
-        return li;
-      };
+      const card = (depth) => detailRow(m, depth);
       if (isRootReply) {
         // the root card lives outside the list — bump its stat directly
         const stat = parent.querySelector(".shoutbox__comment-stat .number");
@@ -3758,7 +3776,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
           renderReplyList(currentReplies);
           return;
         }
-        children.prepend(card("l1"));
+        children.prepend(card(0));
         return;
       }
       // a reply to a comment: the registry learns it FIRST (newest at the
@@ -3786,7 +3804,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
         expandedBranches.has(m.reply_to_id) &&
         branch?.classList.contains("shoutbox__replies-branch")
       ) {
-        branch.prepend(card("l2"));
+        branch.prepend(card(nestLevel(branch) + 1));
       } else {
         expandedBranches.delete(m.reply_to_id);
         if (own) {
@@ -3816,13 +3834,8 @@ export function mountShoutboxDetail(rootEl, { id }) {
       messages.set(m.id, r);
       const old = listEl.querySelector(`[data-id="${m.id}"]`);
       if (old) {
-        const li = detailRow(m);
-        li.classList.add(
-          old.classList.contains("shoutbox__reply-l2")
-            ? "shoutbox__reply-l2"
-            : "shoutbox__reply-l1"
-        );
-        old.replaceWith(li);
+        // rebuilt where it stood: same level, so the same "Replying to" line
+        old.replaceWith(detailRow(m, Number(old.dataset.depth) || 0));
       }
     },
     // a deleted message: drop the row, its toggle and its visible branch
@@ -3931,7 +3944,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
   const expandBranch = (commentId, toggle) => {
     expandedBranches.add(commentId);
     const branch = el("div", "shoutbox__replies-branch");
-    fillBranch(commentId, branch);
+    // the branch lands beside the toggle row: its cards sit one level
+    // deeper than that row
+    fillBranch(commentId, branch, nestLevel(toggle) + 1);
     toggle.after(branch);
     toggleLabels.get(commentId)?.();
   };
@@ -4023,22 +4038,35 @@ export function mountShoutboxDetail(rootEl, { id }) {
   };
 
   // a branch container — its indent and thread spine live in the stylesheet
-  // (.shoutbox__replies-branch); nested branches stack one level each
+  // (.shoutbox__replies-branch); only the first level is indented, the rest
+  // continue flush inside it
   const makeBranch = () => el("div", "shoutbox__replies-branch");
 
-  // one expanded level: every child card gets the l2 depth class, and
-  // children with their own replies carry the next toggle row
-  const fillBranch = (parentId, box) => {
+  // how deep a node sits in the conversation: 0 beside a direct comment's
+  // own row, 1 inside the first replies branch, and so on. A card built
+  // into a branch sits one level deeper than the branch itself
+  const nestLevel = (node) => {
+    let level = 0;
+    for (let n = node?.parentElement; n && n !== listEl; n = n.parentElement) {
+      if (n.classList.contains("shoutbox__replies-branch")) {
+        level += 1;
+      }
+    }
+    return level;
+  };
+
+  // one expanded level: every child card is an l2 card, and children with
+  // their own replies carry the next toggle row. `depth` is the level of the
+  // cards built here (1 = the replies of a direct comment)
+  const fillBranch = (parentId, box, depth = 1) => {
     for (const c of kids.get(parentId) || []) {
-      const li = detailRow(c);
-      li.classList.add("shoutbox__reply-l2");
-      box.appendChild(li);
+      box.appendChild(detailRow(c, depth));
       const toggle = buildToggle(c);
       if (toggle) {
         box.appendChild(toggle);
         if (expandedBranches.has(c.id)) {
           const branch = makeBranch();
-          fillBranch(c.id, branch);
+          fillBranch(c.id, branch, depth + 1);
           toggle.after(branch);
         }
       }
@@ -4087,16 +4115,14 @@ export function mountShoutboxDetail(rootEl, { id }) {
     const children = el("div", "shoutbox__detail-children");
 
     for (const r of roots) {
-      const li = detailRow(r);
       // direct comments sit flush; only an open branch container indents
-      li.classList.add("shoutbox__reply-l1");
-      children.appendChild(li);
+      children.appendChild(detailRow(r));
       const toggle = buildToggle(r);
       if (toggle) {
         children.appendChild(toggle);
         if (expandedBranches.has(r.id)) {
           const branch = makeBranch();
-          fillBranch(r.id, branch);
+          fillBranch(r.id, branch, 1);
           toggle.after(branch);
         }
       }

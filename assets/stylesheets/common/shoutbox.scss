@@ -711,6 +711,16 @@ a.shoutbox__login {
   }
 }
 
+// a reply from the second nested level on says whom it answers: the branch
+// under a comment is indented once as a whole (section 12), so from there on
+// the indent no longer tells. One muted line between the name row and the
+// text, as on X
+.shoutbox__reply-to {
+  margin-top: var(--space-half);
+  font-size: var(--shoutbox-text-sm);
+  color: var(--shoutbox-muted);
+}
+
 .shoutbox__author {
   display: inline-flex;
   align-items: center;
@@ -780,6 +790,10 @@ a.shoutbox__login {
   color: var(--shoutbox-muted);
   font-variant-numeric: tabular-nums;
 
+  // the strip measures itself (the query after this block): what fits
+  // depends on the card's own width, not on the viewport's
+  container: shoutbox-foot / inline-size;
+
   .number {
     font-size: inherit;
   }
@@ -795,9 +809,21 @@ a.shoutbox__login {
   }
 }
 
+// One row, always. The four slots need 4 × 3.4em of the stats font — about
+// 189px at the default font size — and the query measures the strip's
+// content box, right padding excluded. A card narrower than that (a reply on
+// a small phone) drops the views first, the one stat nobody acts on, instead
+// of wrapping the time on to a second row.
+@container shoutbox-foot (width < 11.8rem) {
+  .shoutbox__item > .shoutbox__foot > .shoutbox__views {
+    display: none;
+  }
+}
+
 // The stats themselves. Spans and buttons alike never carry a fill; the two
-// interactive ones (reply, like) and the permalink take the theme's hover
-// tint, like every other control.
+// interactive ones (reply, like) take the theme's hover tint behind their
+// icon alone (below), and the permalink — text only — answers like a text
+// link: its colour alone, no box.
 .shoutbox__stat-btn {
   display: inline-flex;
   align-items: center;
@@ -826,18 +852,13 @@ a.shoutbox__login {
   }
 }
 
-// A stat that is text only (the permalink) takes the tint on its whole slot.
-// One with an icon takes it behind the icon alone (X): a disc one row high,
-// painted out of flow — the button keeps its whole slot as the hit area, and
-// neither the slot nor the count ever moves. Hover and keyboard focus show
-// it in the hover tint, a press in the stronger active one.
-:is(button, a).shoutbox__stat-btn:not(:has(> .shoutbox__stat-icon)):is(
-    :hover,
-    :focus-visible
-  ) {
-  background: var(--shoutbox-hover);
-}
-
+// A stat with an icon takes the tint behind the icon alone (X): a disc one
+// row high, painted out of flow — the button keeps its whole slot as the hit
+// area, and neither the slot nor the count ever moves. Hover and keyboard
+// focus show it in the hover tint, a press in the stronger active one. The
+// permalink has no icon, so it takes no tint at all — one across its whole
+// slot was the same grey block the icons lost; the keyboard still finds it
+// through the theme's focus ring.
 .shoutbox__stat-icon {
   position: relative;
   z-index: 0;
@@ -2368,8 +2389,13 @@ html.shoutbox-layer-open {
   padding: var(--space-half) 0;
 }
 
-// an open branch: a real box with a thread spine on the left. The indent
-// lives here in CSS; nested branches stack one level per container
+// an open branch: a real box with a thread spine on the left. ONE indent
+// for the whole branch, like X: a comment's replies hang in the spine
+// branch, and replies to those continue flush inside it — every level used
+// to cost another 38px of card width, until the cards ran out of room (the
+// stats strip wrapped from the third level on a 390px phone). What the
+// deeper indents said is written instead: those cards carry a "Replying to"
+// line (.shoutbox__reply-to)
 .shoutbox__replies-branch {
   margin-left: var(--space-6);
   padding-left: var(--space-3);
@@ -2377,6 +2403,12 @@ html.shoutbox-layer-open {
 
   .shoutbox__replies-more {
     margin-left: var(--space-1);
+  }
+
+  .shoutbox__replies-branch {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
   }
 }
 
