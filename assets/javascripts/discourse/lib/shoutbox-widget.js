@@ -756,7 +756,9 @@ function trackCarousel(wrap, refresh) {
 
 // Build the message's media container: all images of one message join a
 // single block (X-style). Every image sits in a slot of one height — the
-// stylesheet's — scaled to it at its own aspect ratio, never cropped. 1 image
+// stylesheet's — scaled to it at its own aspect ratio, never cropped. The
+// slot is as tall as the block's WIDEST picture allows, so that one fills
+// it from edge to edge instead of floating in it with blank bands. 1 image
 // is a lone slot; 2+ form a scroll-snap carousel (X's media carousel): the
 // first slide rests at the text's left edge, the last at its right edge, the
 // ones between centred in the card, and a slide travelling out is cut at the
@@ -769,8 +771,23 @@ function buildMediaBlock(items) {
       items.map((x) => ({ src: x.src, alt: x.alt })),
       idx
     );
+  const images = [];
+  // The block's widest picture (width ÷ height), for the stylesheet's slot
+  // height; square and taller count as 1 — they never need more width than
+  // the slot is tall.
+  const applyAlbumShape = () => {
+    let widest = 1;
+    images.forEach((im) => {
+      const ar = parseFloat(im.style.getPropertyValue("--shoutbox-ar"));
+      if (ar > widest) {
+        widest = ar;
+      }
+    });
+    wrap.style.setProperty("--shoutbox-media-ar", String(widest));
+  };
   const img = (x, i) => {
     const im = el("img", "shoutbox__image");
+    images.push(im);
     im.src = x.src;
     im.alt = x.alt;
     im.loading = "lazy";
@@ -796,6 +813,7 @@ function buildMediaBlock(items) {
     im.addEventListener("load", () => {
       im.classList.add("is-loaded");
       applyShape();
+      applyAlbumShape();
     });
     // keyboard-reachable: the image is the lightbox's button
     im.setAttribute("role", "button");
@@ -824,6 +842,7 @@ function buildMediaBlock(items) {
   if (items.length === 1) {
     wrap.classList.add("shoutbox__media--single");
     wrap.appendChild(slot(img(items[0], 0)));
+    applyAlbumShape();
     return wrap;
   }
 
@@ -861,6 +880,7 @@ function buildMediaBlock(items) {
     im.addEventListener("load", updateArrows);
     track.appendChild(slot(im));
   });
+  applyAlbumShape();
   wrap.appendChild(track);
   trackCarousel(wrap, updateArrows);
 

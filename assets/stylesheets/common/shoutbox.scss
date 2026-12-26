@@ -1743,11 +1743,9 @@ html.shoutbox-layer-open {
 
 // All images of one message join a single block, and every image in it sits
 // in a slot of ONE height, whatever its own shape: it is scaled to that
-// height at its own aspect ratio and never cropped. One too wide for the
-// stretch the pictures rest between is scaled down to that width instead
-// and centred in the height. So a card with images keeps its height on every
-// slide, and from post to post. 1 image is a single slot; 2+ form a
-// scroll-snap carousel (X's media carousel).
+// height at its own aspect ratio and never cropped. 1 image is a single
+// slot; 2+ form a scroll-snap carousel (X's media carousel). So a card with
+// images keeps its height on every slide.
 .shoutbox__media {
   // Where the pictures rest, in from the block's two edges — X's carousel.
   // A picture at rest lines up with the text: the start is the text's left
@@ -1757,12 +1755,20 @@ html.shoutbox-layer-open {
   --shoutbox-media-inset-start: 0px;
   --shoutbox-media-inset-end: 0px;
 
-  // The slot height: 19em, and never more than a square picture needs in
-  // the stretch the pictures rest between — 92% of it, the widest a slide
-  // may be — so on a narrow phone a square fills its slide exactly instead
-  // of losing height. That stretch is the block minus the insets; its width
-  // is read in container units by the pictures, which are descendants (a
-  // block cannot read its own width). Browsers without container units
+  // The widest picture of the block as width ÷ height (the JS reads every
+  // picture's stored pixel size, and the decoded file once it arrives).
+  // Square and portrait pictures count as 1: they never need more width
+  // than the slot is tall.
+  --shoutbox-media-widest: max(1, var(--shoutbox-media-ar, 1));
+
+  // The slot height: 19em, and never more than the block's widest picture
+  // is tall at the widest a slide may be — 92% of the stretch the pictures
+  // rest between, divided by that picture's shape. Scaled to a taller slot a
+  // landscape picture would be capped by its slide's width and left with
+  // blank bands above and below; every narrower picture of the block then
+  // takes that same height. That stretch is the block minus the insets; its
+  // width is read in container units by the pictures, which are descendants
+  // (a block cannot read its own width). Browsers without container units
   // keep the plain 19em.
   --shoutbox-media-h: 19em;
   container-type: inline-size;
@@ -1773,7 +1779,10 @@ html.shoutbox-layer-open {
       var(--shoutbox-media-inset-start) + var(--shoutbox-media-inset-end)
     );
     --shoutbox-media-stretch: calc(100cqw - var(--shoutbox-media-room));
-    --shoutbox-media-h: min(19em, calc(0.92 * var(--shoutbox-media-stretch)));
+    --shoutbox-media-h: min(
+      19em,
+      calc(0.92 * var(--shoutbox-media-stretch) / var(--shoutbox-media-widest))
+    );
   }
 }
 
