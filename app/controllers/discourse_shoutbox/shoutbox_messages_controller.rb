@@ -304,12 +304,18 @@ module DiscourseShoutbox
 
     # The site tag behind a tag view — its name as the site spells it, its
     # page and how many topics carry it. Nil for a #word the site has no tag
-    # for: there is no tag page to show then.
+    # for: there is no tag page to show then. The count is whichever of the
+    # tags table's columns this visitor may see (Tag.topic_count_column, as
+    # core's own serializers read it — there is no plain topic_count column).
     def site_tag(name)
       tag = Tag.find_by_name(name)
       return nil unless tag && guardian.can_see_tag?(tag)
 
-      { name: tag.name, url: tag.url, topic_count: tag.topic_count }
+      {
+        name: tag.name,
+        url: tag.url,
+        topic_count: tag.public_send(Tag.topic_count_column(guardian)),
+      }
     end
 
     def viewer_payload
