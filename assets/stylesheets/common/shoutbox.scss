@@ -348,7 +348,8 @@
 }
 
 // The host doubles as the grid: feed column + a fixed-width sticky sidebar.
-// No top margin — the main outlet's own padding already sets that gap.
+// No top margin here — the main outlet's own padding already sets that gap
+// (the narrow screens give it back: inside).
 .shoutbox-page-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 19em;
@@ -359,6 +360,12 @@
 
   @media (width < 64rem) {
     grid-template-columns: minmax(0, 1fr);
+
+    // X's tabs are the site header's second row: the board begins right
+    // under the header, giving back the space the page leaves above its
+    // first block (watchTabScroll measures it into --shoutbox-page-lift;
+    // the detail page sets none and keeps that space)
+    margin-top: calc(-1 * var(--shoutbox-page-lift, 0px));
 
     .shoutbox-side {
       display: none;
@@ -865,6 +872,13 @@ a.shoutbox__login {
   background: var(--shoutbox-surface-raised);
   border: 1px solid var(--shoutbox-border);
   border-radius: var(--shoutbox-radius);
+
+  // X's action row sits low in the card: under the stats strip's own 8px
+  // (the icons' hit area below themselves) just 4px of card, where the
+  // theme's card padding left 12 on phones and 16 on wider screens — twice
+  // and thrice what is above the avatar. The strip is the card's last box
+  // in every state, an edit included (the editor replaces the body above)
+  padding-bottom: var(--space-1);
   -webkit-tap-highlight-color: transparent;
   transition:
     border-color var(--shoutbox-motion),

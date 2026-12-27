@@ -3964,6 +3964,23 @@ function watchTabScroll(widget) {
     return tabs.parentElement.getBoundingClientRect().top <= line + 1;
   };
 
+  // X's tabs are the site header's second row: the board moves up by the
+  // space the page leaves between the header and its first block (the
+  // stylesheet spends it on the narrow screens only — where the tabs are
+  // not shown the board keeps that space). Measured from the board's own
+  // host, which is in the page by now — the tabs are not yet. That space is
+  // the theme's and differs per screen, so it is read, not assumed
+  const lift = () => {
+    const outlet = widget.rootEl.closest("#main-outlet");
+    if (!outlet) {
+      return;
+    }
+    const gap = parseFloat(getComputedStyle(outlet).paddingTop) || 0;
+    widget.rootEl.style.setProperty("--shoutbox-page-lift", `${gap}px`);
+  };
+  lift();
+  window.addEventListener("resize", lift, { passive: true });
+
   widget.tabsOnScroll = () => {
     // the wider layouts have no tabs on screen — nothing to decide
     if (!tabs.getClientRects().length) {
@@ -3987,6 +4004,8 @@ function watchTabScroll(widget) {
 
   return () => {
     window.removeEventListener("scroll", widget.tabsOnScroll);
+    window.removeEventListener("resize", lift);
+    widget.rootEl.style.removeProperty("--shoutbox-page-lift");
     widget.tabsOnScroll = null;
   };
 }
