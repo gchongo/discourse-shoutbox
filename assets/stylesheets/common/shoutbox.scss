@@ -378,9 +378,189 @@
   }
 }
 
-// feed rows that the sidebar search filters out
-.shoutbox--hidden {
-  display: none !important;
+// ── 4b. the narrow screens' header (< 64rem, where the sidebar is gone) ──────
+// X's own: the board's name with the search button, the Latest / Popular
+// tabs, and — under the composer — the board's tags as pills. On wider
+// screens none of this is there: the sidebar holds the search, the tags and
+// the Popular card.
+.shoutbox__topbar,
+.shoutbox__tabs,
+.shoutbox__tagrow,
+.shoutbox__topsearch {
+  display: none;
+}
+
+@media (width < 64rem) {
+  .shoutbox__topbar {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-height: 3rem;
+    margin: 0 0 var(--space-2);
+  }
+
+  .shoutbox__topbar-title {
+    font-size: var(--shoutbox-text-lg);
+    font-weight: 700;
+    letter-spacing: var(--shoutbox-tracking-heading);
+    color: var(--shoutbox-text);
+  }
+
+  // the search box opens under the title bar, the way out of it at its side
+  .shoutbox__topsearch {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+
+    &[hidden] {
+      display: none;
+    }
+
+    // min-width: a flex item's automatic minimum is the input's intrinsic
+    // width, which kept the box wider than a 320px screen
+    .shoutbox-side__search {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+  }
+
+  // the tabs stay in view under the site header as the list scrolls: an
+  // opaque bar, so the cards pass under it. --header-offset is what core
+  // writes at run time for its own sticky header.
+  .shoutbox__tabs {
+    position: sticky;
+    top: var(--header-offset, 3.75rem);
+    z-index: 1;
+    display: flex;
+    flex: 0 0 auto;
+    margin: 0 0 var(--space-3);
+    background: var(--shoutbox-surface);
+    border-bottom: 1px solid var(--shoutbox-border);
+  }
+
+  .shoutbox__tab {
+    position: relative;
+    flex: 1 1 0;
+    padding: 0.85rem 0;
+    font-size: var(--shoutbox-text-body);
+    font-weight: 500;
+    color: var(--shoutbox-muted);
+    text-align: center;
+    text-decoration: none;
+    transition:
+      color var(--shoutbox-motion),
+      background-color var(--shoutbox-motion);
+
+    &:hover,
+    &:focus-visible {
+      color: var(--shoutbox-text);
+      background: var(--shoutbox-hover);
+    }
+
+    &.is-active {
+      font-weight: 700;
+      color: var(--shoutbox-text);
+
+      // the bar under the tab shown
+      &::after {
+        content: "";
+        position: absolute;
+        inset-inline: 28%;
+        bottom: -1px;
+        height: 3px;
+        border-radius: var(--shoutbox-radius-pill) var(--shoutbox-radius-pill) 0
+          0;
+        background: var(--shoutbox-accent);
+      }
+    }
+  }
+
+  .shoutbox__tagrow {
+    display: flex;
+    flex: 0 0 auto;
+    gap: var(--space-2);
+    margin: 0 0 var(--space-3);
+    padding-block: 2px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    overscroll-behavior-x: contain;
+
+    @include shoutbox-no-bar;
+
+    &[hidden] {
+      display: none;
+    }
+  }
+
+  // a tag pill: the sidebar's search field recipe in a chip
+  .shoutbox__tagpill {
+    flex: 0 0 auto;
+    padding: 0.35rem 0.9rem;
+    font-size: var(--shoutbox-text-sm);
+    font-weight: 500;
+    color: var(--shoutbox-muted);
+    white-space: nowrap;
+    scroll-snap-align: start;
+    background: var(--shoutbox-fill);
+    border: 1px solid var(--shoutbox-border-strong);
+    border-radius: var(--shoutbox-radius-pill);
+    transition:
+      color var(--shoutbox-motion),
+      background-color var(--shoutbox-motion),
+      border-color var(--shoutbox-motion);
+
+    &:hover,
+    &:focus-visible {
+      color: var(--shoutbox-text);
+      border-color: var(--shoutbox-subtle);
+    }
+
+    &.is-active {
+      color: var(--shoutbox-on-accent);
+      background: var(--shoutbox-accent);
+      border-color: var(--shoutbox-accent);
+    }
+  }
+}
+
+// above a search's results: how many the board has for the words, and the
+// way out of the search
+.shoutbox__search-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 2.5rem;
+  padding: 0 var(--space-2);
+  font-size: var(--shoutbox-text-sm);
+  color: var(--shoutbox-muted);
+}
+
+// the list's end (the page variant): blank while more pages follow — it has
+// to be there, to be seen coming near the viewport — and a line of text
+// while a page loads, at the end, or when one failed (a tap asks again)
+.shoutbox__more {
+  display: grid;
+  place-items: center;
+  min-height: 3.25rem;
+  padding: var(--space-3);
+  font-size: var(--shoutbox-text-sm);
+  line-height: var(--shoutbox-leading);
+  color: var(--shoutbox-muted);
+  text-align: center;
+
+  &[hidden] {
+    display: none;
+  }
+
+  &.is-error {
+    color: var(--shoutbox-text);
+    cursor: pointer;
+  }
 }
 
 // sticky side column with its own scroll, like Discourse's own sidebar: it

@@ -31,7 +31,7 @@ class ShoutboxMessage < ActiveRecord::Base
   # Newest first; the controller reverses for display.
   scope :recent, -> { order(id: :desc) }
 
-  # ── "Popular" ranking (the sidebar card) ──────────────────────────────────
+  # ── "Popular" ranking (the sidebar card and the Popular view) ──────────────
   # A moment is as hot as the likes and replies it has, faded by its age:
   # every POPULAR_HALF_LIFE it keeps half of its score, so an old favourite
   # sinks behind a new one people are responding to now. Views are left out
@@ -45,30 +45,32 @@ class ShoutboxMessage < ActiveRecord::Base
   POPULAR_HALF_LIFE = 30 * 24 * 60 * 60 # seconds
   POPULAR_CANDIDATES = 500 # newest moments looked at — the table is bounded
 
-  def self.popular(limit:)
+  # Every ranked moment's id, hottest first (equals go to the newer moment)
+  def self.ranked_ids
     now = Time.current.to_f
-    scored =
-      where(reply_to_id: nil)
-        .order(id: :desc)
-        .limit(POPULAR_CANDIDATES)
-        .pluck(:id, :created_at, :like_count, :replies_count)
-        .map do |id, created_at, likes, replies|
-          age = [now - created_at.to_f, 0.0].max
-          fade = 0.5**(age / POPULAR_HALF_LIFE)
-          heat =
-            (likes * POPULAR_LIKE_WEIGHT + replies * POPULAR_REPLY_WEIGHT) *
-              fade
-          [heat, id]
-        end
+    where(reply_to_id: nil)
+      .order(id: :desc)
+      .limit(POPULAR_CANDIDATES)
+      .pluck(:id, :created_at, :like_count, :replies_count)
+      .map do |id, created_at, likes, replies|
+        age = [now - created_at.to_f, 0.0].max
+        fade = 0.5**(age / POPULAR_HALF_LIFE)
+        heat =
+          (likes * POPULAR_LIKE_WEIGHT + replies * POPULAR_REPLY_WEIGHT) *
+            fade
+        [heat, id]
+      end
+      .sort_by { |heat, id| [-heat, -id] }
+      .map { |_heat, id| id }
+  end
 
-    # hottest first; equals go to the newer moment
-    ids =
-      scored
-        .sort_by { |heat, id| [-heat, -id] }
-        .first(limit)
-        .map { |_heat, id| id }
-    ranked = where(id: ids).includes(LOAD_WITH).index_by(&:id)
-    ids.filter_map { |id| ranked[id] }
+  # A page of the ranking: `limit` moments from `offset` on, in rank order,
+  # and whether more follow: [[moments], more]
+  def self.popular(limit:, offset: 0)
+    ids = ranked_ids
+    window = ids.drop(offset).first(limit)
+    ranked = where(id: window).includes(LOAD_WITH).index_by(&:id)
+    [window.filter_map { |id| ranked[id] }, offset + limit < ids.size]
   end
 
   # #tags live in the message text itself (memos-style) and are the site's

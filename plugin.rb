@@ -141,8 +141,11 @@ after_initialize do
       get "/m/:id" => "shoutbox_messages#index",
           constraints: { id: /\d+/ }
       get "/messages" => "shoutbox_messages#index", defaults: { format: :json }
-      # the sidebar's "Popular" card: the hottest moments, best first
+      # the sidebar's "Popular" card and the Popular view: the hottest
+      # moments, best first, a page at a time
       get "/popular" => "shoutbox_messages#popular", defaults: { format: :json }
+      # the moments whose text holds the given words, paged like the feed
+      get "/search" => "shoutbox_messages#search", defaults: { format: :json }
       get "/messages/:id" => "shoutbox_messages#show", defaults: { format: :json }
       post "/messages" => "shoutbox_messages#create", defaults: { format: :json }
       post "/uploads" => "shoutbox_messages#upload", defaults: { format: :json }

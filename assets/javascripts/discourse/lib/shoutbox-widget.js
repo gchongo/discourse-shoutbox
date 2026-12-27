@@ -25,6 +25,17 @@ const JT_EXPAND_SVG =
 const REPLY_ICON_SVG =
   '<svg class="fa d-icon d-icon-reply svg-icon" fill="currentColor" role="img" aria-hidden="true"><use href="#reply"></use></svg>';
 
+// The search glass. The jtech theme's sprite carries none of core's `search`
+// symbol — only its own `jt-search` — and the theme registered no swap for
+// the name (it did for the other icons this board asks for), so on such a
+// site iconHTML("search") draws nothing. The sprite itself says which it has.
+function searchIconHTML() {
+  const name = document.querySelector("svg symbol#jt-search")
+    ? "jt-search"
+    : "search";
+  return iconHTML(name);
+}
+
 // A link inside this app (profiles, tags, permalinks): the router picks its
 // clicks up like any other internal link.
 const makeLink = (href, cls) => {
@@ -64,6 +75,11 @@ let loading = false;
 let lastSeenId = 0;
 let pollTimer = null;
 let permalinkHandled = false;
+// What the page shows (switchView): "feed" — the newest moments, all of them
+// or one tag's (tagFilter) — or "popular", the ranking as the main list.
+// While a search is on (searchQuery) the list shows the search's results
+// over either of them.
+let viewKind = "feed";
 let tagFilter = null;
 // bumped by switchView every time the page shows another view: a request
 // that was already out belongs to the view that asked for it
@@ -87,7 +103,26 @@ let siteTagInfo = null;
 // The tags of the message on the render stack (renderRichText): a #word is
 // a link only when the server accepted it as one of them
 let renderTags = new Set();
-let searchQuery = ""; // sidebar search box filters the feed client-side
+// The search box's words — the sidebar's box on wide screens, the header's
+// on narrow ones; one search for both. While set, the list shows what the
+// server finds for them, over the whole board.
+let searchQuery = "";
+let searchTimer = null;
+let searchTotal = 0;
+// What the view still has to show under the page on screen: whether another
+// page follows (the server says with every page), the cursor to ask for it,
+// and whether it is on its way. The page variant's list ends in a sentinel
+// (buildSentinel) that asks as it comes near the viewport.
+let moreAvailable = false;
+let pageCursor = null;
+let pageLoading = false;
+const LOAD_MORE_ROOT_MARGIN = "0px 0px 600px 0px";
+const LOAD_MORE_PX = 600;
+// the popular view's main list, in the server's rank order
+let popularIds = [];
+const POPULAR_PAGE = 20;
+// typing stops, then the server is asked
+const SEARCH_DEBOUNCE_MS = 300;
 // the sidebar's "Popular" card: the hottest moments, best first, straight
 // from /shoutbox/popular.json — fetched when the first side column renders
 // and again when an event changes the scores. POPULAR_STEP rows are on
@@ -118,8 +153,32 @@ const catchUp = () => {
   if (!loaded || widgets.size === 0) {
     return;
   }
+  // the feed follows what lands; a search and the ranking are the answer to
+  // the question they were asked
+  if (searchQuery || viewKind === "popular") {
+    return;
+  }
   loadMessages(maxId());
 };
+
+// The moments the list shows, newest first (pinned ones ahead), as the feed
+// and a tag view order them; the popular view's list is the server's ranking.
+function listRows() {
+  if (viewKind === "popular") {
+    return popularIds.map((id) => messages.get(id)).filter(Boolean);
+  }
+  const rows = [];
+  for (const m of messages.values()) {
+    // a tag view lists the moments carrying its tag and a search the moments
+    // holding its words, whatever else the live events put in the store
+    if (!m.reply_to_id && inView(m)) {
+      rows.push(m);
+    }
+  }
+  return rows.sort(
+    (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.id - a.id
+  );
+}
 
 // ── view counts ──────────────────────────────────────────────────────────────
 // A moment counts as seen once its card is on screen. The server is told in
@@ -259,7 +318,7 @@ function writeFeedCache(payload) {
 // Fill an empty store from the cache. True when the caller can paint now; the
 // request already in flight then settles whether that paint is still right.
 function hydrateFromCache() {
-  if (loaded || tagFilter || messages.size > 0 || paintedCache) {
+  if (loaded || !isPlainFeed() || messages.size > 0 || paintedCache) {
     return false;
   }
   const cached = readFeedCache();
@@ -309,15 +368,20 @@ function handlePermalink() {
   }, 300);
 }
 
-// The page shows one view at a time: the whole feed, or the moments of one
-// tag (/shoutbox?tag=x). A mount for another view than the store holds
-// starts that view over — the stored messages are the old view's, and so is
-// any request still in flight (loadMessages drops its answer). Leaving the
-// page hands the store back to the plain feed.
-function switchView(tag) {
-  if (tag === tagFilter) {
+// The page shows one view at a time: the newest moments — all of them, or
+// one tag's (/shoutbox?tag=x) — or the popular ranking
+// (/shoutbox?view=popular); a search shows its results over the first two.
+// A mount for another view than the store holds starts that view over — the
+// stored messages are the old view's, and so is any request still in flight
+// (every loader drops its answer). Leaving the page hands the store back to
+// the plain feed. `force` starts the same view over too (a search ended).
+function switchView(kind, tag, { force = false } = {}) {
+  kind = kind === "popular" ? "popular" : "feed";
+  tag = kind === "feed" ? tag || null : null;
+  if (!force && kind === viewKind && tag === tagFilter) {
     return;
   }
+  viewKind = kind;
   tagFilter = tag;
   siteTagInfo = null;
   viewSeq += 1;
@@ -326,13 +390,43 @@ function switchView(tag) {
   paintedCache = null;
   lastSeenId = 0;
   messages.clear();
+  resetSearch();
+  resetPage();
 }
 
-// Whether a moment belongs to the view the page shows: any moment in the
-// plain feed, a moment carrying the tag in a tag view
-const inView = (m) => !tagFilter || (m.tags || []).includes(tagFilter);
+// The plain feed — the one view the cached payload is a copy of
+const isPlainFeed = () => viewKind === "feed" && !tagFilter;
+
+// A search off: its words, its count and the request it may still have out
+function resetSearch() {
+  clearTimeout(searchTimer);
+  searchQuery = "";
+  searchTotal = 0;
+}
+
+// No page under the one on screen, none on its way
+function resetPage() {
+  moreAvailable = false;
+  pageCursor = null;
+  pageLoading = false;
+  popularIds = [];
+}
+
+// Whether a stored moment belongs to what the list shows: a search lists the
+// moments whose text holds its words (the server matched the same way), a
+// tag view the moments carrying the tag, the plain feed every moment
+const inView = (m) => {
+  if (searchQuery) {
+    return (m.message || "").toLowerCase().includes(searchQuery.toLowerCase());
+  }
+  return !tagFilter || (m.tags || []).includes(tagFilter);
+};
 
 function loadMessages(afterId = 0) {
+  // a search and the ranking load their own first page (loadFirstPage)
+  if (searchQuery || viewKind === "popular") {
+    return Promise.resolve();
+  }
   // the view this request belongs to (switchView): an answer that comes
   // back after the view changed answered the old one, and is dropped
   const seq = viewSeq;
@@ -340,7 +434,7 @@ function loadMessages(afterId = 0) {
   if (tagFilter) {
     qs += (qs ? "&" : "?") + `tag=${encodeURIComponent(tagFilter)}`;
   }
-  const fullLoad = afterId === 0 && !tagFilter;
+  const fullLoad = afterId === 0 && isPlainFeed();
   return ajax(`/shoutbox/messages.json${qs}`)
     .then((payload) => {
       if (seq !== viewSeq) {
@@ -387,6 +481,13 @@ function loadMessages(afterId = 0) {
           messages.set(m.id, m);
         }
       });
+      if (afterId === 0) {
+        // whether an older page follows, and how to ask for it (the
+        // catch-up polls bring moments only) — set before the rows are
+        // built: the list's sentinel reads them as it is placed
+        moreAvailable = payload.more === true;
+        pageCursor = payload.before ?? null;
+      }
       widgets.forEach((w) =>
         w.refresh({ animateFromId: afterId > 0 ? afterId : null })
       );
@@ -411,12 +512,179 @@ function loadMessages(afterId = 0) {
     });
 }
 
+// The first page of whatever the page shows
+function loadFirstPage() {
+  loading = true;
+  if (searchQuery) {
+    runSearch();
+  } else if (viewKind === "popular") {
+    loadPopularPage();
+  } else {
+    loadMessages();
+  }
+}
+
+// The first page of the popular view's list: the ranking, best first. The
+// rows go into the shared store like any others (likes, edits and deletions
+// reach them the way they reach a feed row); the list itself is popularIds.
+function loadPopularPage() {
+  const seq = viewSeq;
+  return ajax(`/shoutbox/popular.json?offset=0&limit=${POPULAR_PAGE}`)
+    .then((payload) => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      loaded = true;
+      const fresh = payload.messages || [];
+      fresh.forEach((m) => messages.set(m.id, m));
+      popularIds = fresh.filter((m) => !m.reply_to_id).map((m) => m.id);
+      moreAvailable = payload.more === true;
+      pageCursor = payload.next ?? null;
+      lastSeenId = Math.max(lastSeenId, maxId());
+      widgets.forEach((w) => w.refresh());
+    })
+    .catch(() => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      widgets.forEach((w) => w.showError());
+    });
+}
+
+// The first page of a search. The store becomes the results' — a search
+// starts its own view over, the way another tag does — so it is asked with
+// no cursor, and paged after that by loadOlder.
+function runSearch() {
+  const q = searchQuery;
+  if (!q) {
+    return Promise.resolve();
+  }
+  viewSeq += 1;
+  const seq = viewSeq;
+  loaded = false;
+  paintedCache = null;
+  lastSeenId = 0;
+  messages.clear();
+  resetPage();
+  loading = true;
+  return ajax(`/shoutbox/search.json?q=${encodeURIComponent(q)}`)
+    .then((payload) => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      loaded = true;
+      viewer = payload.viewer || viewer;
+      searchTotal = payload.total || 0;
+      (payload.messages || []).forEach((m) => messages.set(m.id, m));
+      moreAvailable = payload.more === true;
+      pageCursor = payload.before ?? null;
+      lastSeenId = Math.max(lastSeenId, maxId());
+      // from the top, whatever the feed was scrolled to
+      widgets.forEach((w) => w.resetScroll?.());
+      widgets.forEach((w) => w.refresh());
+    })
+    .catch(() => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      widgets.forEach((w) => w.showError());
+    });
+}
+
+// The page under the one on screen, whichever view is showing — the
+// sentinel asks for it as it comes near the viewport (buildSentinel). Rows
+// already in the store (a live event put them there) keep their stored copy.
+function loadOlder() {
+  if (pageLoading || !moreAvailable || !loaded || pageCursor == null) {
+    return Promise.resolve();
+  }
+  const seq = viewSeq;
+  pageLoading = true;
+  widgets.forEach((w) => w.setPageState?.("loading"));
+  const request = searchQuery
+    ? ajax(
+        `/shoutbox/search.json?q=${encodeURIComponent(searchQuery)}&before_id=${pageCursor}`
+      )
+    : viewKind === "popular"
+      ? ajax(
+          `/shoutbox/popular.json?offset=${pageCursor}&limit=${POPULAR_PAGE}`
+        )
+      : ajax(
+          `/shoutbox/messages.json?before_id=${pageCursor}${
+            tagFilter ? `&tag=${encodeURIComponent(tagFilter)}` : ""
+          }`
+        );
+  return request
+    .then((payload) => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      pageLoading = false;
+      (payload.messages || []).forEach((m) => {
+        if (!messages.has(m.id)) {
+          messages.set(m.id, m);
+        }
+      });
+      const fresh = (payload.messages || []).filter((m) => !m.reply_to_id);
+      if (viewKind === "popular") {
+        popularIds = popularIds.concat(fresh.map((m) => m.id));
+      }
+      moreAvailable = payload.more === true;
+      pageCursor =
+        viewKind === "popular"
+          ? (payload.next ?? null)
+          : (payload.before ?? null);
+      lastSeenId = Math.max(lastSeenId, maxId());
+      // under the rows on screen: the ranking in its order, the rest newest
+      // first (the pages come oldest first)
+      widgets.forEach((w) =>
+        w.appendPage?.(viewKind === "popular" ? fresh : [...fresh].reverse())
+      );
+    })
+    .catch(() => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      pageLoading = false;
+      widgets.forEach((w) => w.setPageState?.("error"));
+    });
+}
+
+// The search box's words changed: every box of the page shows them
+// (widget.syncSearch), and once the typing stops the list becomes the
+// search's results. Emptied, the page goes back to the view it was showing —
+// fetched again, the store having been the search's.
+function setSearch(q) {
+  q = String(q || "").trim();
+  if (q === searchQuery) {
+    return;
+  }
+  clearTimeout(searchTimer);
+  searchQuery = q;
+  searchTotal = 0;
+  widgets.forEach((w) => w.syncSearch?.());
+  if (!q) {
+    switchView(viewKind, tagFilter, { force: true });
+    widgets.forEach((w) => w.showLoading?.());
+    widgets.forEach((w) => w.resetScroll?.());
+    startShared();
+    return;
+  }
+  widgets.forEach((w) => w.setPageState?.("loading"));
+  searchTimer = setTimeout(runSearch, SEARCH_DEBOUNCE_MS);
+}
+
 // Pull the feed before anything mounts (the initializer calls this while the
 // app is still booting on /shoutbox), so the round trip overlaps the boot
 // instead of following it. Must never be able to take the page down.
 export function preloadShoutbox(appContainer) {
   try {
-    if (new URLSearchParams(window.location.search).has("tag")) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("tag") || params.get("view") === "popular") {
       return;
     }
     startShared({ appContainer });
@@ -555,10 +823,11 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           if (m) {
             m.pinned = data.pinned;
           }
-          // pinned ordering changes — refetch the list
+          // pinned ordering changes — the view's first page again
           loading = false;
           loaded = false;
-          startShared();
+          resetPage();
+          loadFirstPage();
         } else if (data?.type === "deleted") {
           // a deletion moves the ranking even when the message is not on
           // this page (a hot one older than the feed's window)
@@ -610,8 +879,7 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
   }
 
   if (load && !loading && !loaded) {
-    loading = true;
-    loadMessages();
+    loadFirstPage();
   }
 };
 
@@ -1217,7 +1485,10 @@ function renderInline(parent, text) {
 
 // `tag` is the tag view to show (the page component hands over the route's
 // ?tag=); left out, a page reads it from the address itself.
-export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
+// `tag` is the tag view to show (the page component hands over the route's
+// ?tag=); left out, a page reads it from the address itself. `view` is
+// "popular" for the ranking view (/shoutbox?view=popular).
+export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   const widget = { rootEl, variant, els: {}, destroyed: false };
 
   // Page variant: the host becomes a two-column grid (memos-style) holding
@@ -1226,6 +1497,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   let mount;
   if (variant === "page") {
     switchView(
+      view === "popular" ? "popular" : "feed",
       tag === undefined
         ? new URLSearchParams(window.location.search).get("tag") || null
         : tag || null
@@ -1257,6 +1529,71 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   }
   widget.mountEl = mount;
 
+  // ── narrow screens (< 64rem; the stylesheet shows these only there — on
+  // wider ones the sidebar holds the search, the tags and the Popular card)
+  // X's own header: the board's name and the search button, the Latest /
+  // Popular tabs, and under the composer a row of the board's tags ──
+  if (variant === "page") {
+    const topbar = el("div", "shoutbox__topbar");
+    topbar.appendChild(
+      el("span", "shoutbox__topbar-title", i18n("shoutbox.title"))
+    );
+    const searchBtn = el(
+      "button",
+      "btn btn-flat no-text shoutbox__topbar-search"
+    );
+    searchBtn.type = "button";
+    searchBtn.title = i18n("shoutbox.side_search");
+    searchBtn.setAttribute("aria-label", i18n("shoutbox.side_search"));
+    searchBtn.setAttribute("aria-expanded", "false");
+    searchBtn.innerHTML = searchIconHTML();
+    topbar.appendChild(searchBtn);
+    widget.els.topbar = topbar;
+
+    // opens under the title bar: the search box, and the way back out of it
+    const topSearch = el("div", "shoutbox__topsearch");
+    topSearch.hidden = true;
+    topSearch.appendChild(buildSearchBox(widget));
+    const closeBtn = el(
+      "button",
+      "btn btn-flat no-text shoutbox__topsearch-close"
+    );
+    closeBtn.type = "button";
+    closeBtn.title = i18n("shoutbox.close");
+    closeBtn.setAttribute("aria-label", i18n("shoutbox.close"));
+    closeBtn.innerHTML = iconHTML("xmark");
+    closeBtn.addEventListener("click", () => setSearch(""));
+    topSearch.appendChild(closeBtn);
+    widget.els.topSearch = topSearch;
+    const toggleSearch = (open) => {
+      topSearch.hidden = !open;
+      searchBtn.setAttribute("aria-expanded", String(open));
+      if (open) {
+        topSearch.querySelector("input")?.focus();
+      }
+    };
+    searchBtn.addEventListener("click", () => toggleSearch(topSearch.hidden));
+    // a search that ends closes the box with it (widget.syncSearch)
+    widget.closeTopSearch = () => toggleSearch(false);
+
+    const tabs = el("nav", "shoutbox__tabs");
+    tabs.setAttribute("aria-label", i18n("shoutbox.tabs_label"));
+    tabs.appendChild(
+      buildTab("shoutbox.tab_latest", "/shoutbox", viewKind === "feed")
+    );
+    tabs.appendChild(
+      buildTab(
+        "shoutbox.tab_popular",
+        "/shoutbox?view=popular",
+        viewKind === "popular"
+      )
+    );
+    widget.els.tabs = tabs;
+
+    widget.els.tagRow = el("nav", "shoutbox__tagrow");
+    widget.els.tagRow.setAttribute("aria-label", i18n("shoutbox.side_tags"));
+    widget.els.tagRow.hidden = true;
+  }
   // head (panel only — the page itself has no title bar; the sidebar's
   // About card names the board there)
   if (variant === "panel") {
@@ -1287,6 +1624,10 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   list.setAttribute("aria-label", i18n("shoutbox.title"));
   list.appendChild(messageRow());
   widget.els.list = list;
+  // the page variant's list ends in a sentinel that asks for the next page
+  if (variant === "page") {
+    list.appendChild(buildSentinel(widget));
+  }
 
   // composer / login area — filled once the viewer payload arrives
   const foot = el("div", "shoutbox__foot");
@@ -1298,11 +1639,17 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
     // X-style timeline: composer on top, feed below. The zero-height popovers
     // wrap sits right after the composer so the emoji/mention popovers anchor
     // just underneath it. A tag view's card is the timeline's first block.
+    // The narrow screens' header and tabs sit above the composer, their tag
+    // row under it.
+    mount.appendChild(widget.els.topbar);
+    mount.appendChild(widget.els.topSearch);
+    mount.appendChild(widget.els.tabs);
     mount.appendChild(foot);
     mount.appendChild(popovers);
     if (widget.els.tagView) {
       mount.appendChild(widget.els.tagView);
     }
+    mount.appendChild(widget.els.tagRow);
     mount.appendChild(list);
   } else {
     mount.appendChild(list);
@@ -1313,53 +1660,128 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   widget.refresh = ({ animateFromId = null } = {}) => {
     // initial load (null) never animates; catch-up animates what's new
     const cutoff = animateFromId === null ? Infinity : animateFromId;
-    widget.els.list.replaceChildren();
     // memos-style feed: only top-level messages render here — replies live
     // behind the comment count, in the /shoutbox/m/:id detail page
-    const topLevel = [];
-    for (const m of messages.values()) {
-      // a tag view lists the moments carrying its tag, whatever else the
-      // live events put in the store
-      if (!m.reply_to_id && inView(m)) {
-        topLevel.push(m);
-      }
+    const rows = listRows().map((m) => ({
+      m,
+      animate: m.id > cutoff,
+    }));
+    const parts = [];
+    if (searchQuery && loaded) {
+      parts.push(buildSearchNote());
     }
-    // newest first (memos/X style); pinned float to the top
-    topLevel.sort(
-      (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.id - a.id
+    if (rows.length === 0 && !loaded) {
+      // core's spinner until the view lands
+      parts.push(messageRow());
+    }
+    rows.forEach(({ m, animate }) =>
+      parts.push(buildRow(widget, m, { animate }))
     );
-    for (const m of topLevel) {
-      const animate = m.id > cutoff;
-      widget.els.list.appendChild(buildRow(widget, m, { animate }));
+    if (widget.els.sentinel) {
+      parts.push(widget.els.sentinel);
+    }
+    widget.els.list.replaceChildren(...parts);
+    if (rows.length === 0 && loaded && !searchQuery) {
+      showEmptyState(widget);
     }
     watchViews(widget.els.list);
     // replies count toward lastSeenId too, or every poll would refetch them
     lastSeenId = Math.max(lastSeenId, maxId());
-    showEmptyStateIfNeeded(widget);
     renderFoot(widget);
     renderSide(widget);
-    applySearchFilter(widget);
     scrollToTop(widget);
+    fillTagRow(widget);
+    widget.pageState = "more";
+    updateSentinel(widget);
+    maybeLoadMore(widget);
   };
 
   widget.appendRow = (m, { isNew = false, forceScroll = false } = {}) => {
-    // replies never render in the feed — the detail page owns them
-    if (m.reply_to_id || !inView(m)) {
+    // replies never render in the feed — the detail page owns them — and
+    // the ranking is the server's order: what lands later waits for the
+    // next visit
+    if (m.reply_to_id || viewKind === "popular" || !inView(m)) {
       return;
     }
     hideEmptyState(widget);
     const animate = isNew && m.id > lastSeenId;
     lastSeenId = Math.max(lastSeenId, m.id);
-    // newest-first feed: new top-level rows go to the very top
+    // newest-first feed: new top-level rows go above the first card there is
+    // (the search's note stays above them), and above the sentinel otherwise
+    const first = widget.els.list.querySelector(".shoutbox__item");
     widget.els.list.insertBefore(
       buildRow(widget, m, { animate }),
-      widget.els.list.firstChild
+      first || widget.els.sentinel || null
     );
     watchViews(widget.els.list);
     renderSide(widget);
-    applySearchFilter(widget);
     if (isNew || forceScroll) {
       scrollToTop(widget);
+    }
+  };
+
+  // A page of older moments (loadOlder) goes under the rows on screen, in
+  // the order it was handed — rows already built stay as they are, pictures
+  // and carousels included
+  widget.appendPage = (page) => {
+    if (widget.destroyed) {
+      return;
+    }
+    const have = new Set(
+      [...widget.els.list.querySelectorAll(".shoutbox__item")].map(
+        (n) => n.dataset.id
+      )
+    );
+    const frag = document.createDocumentFragment();
+    page.forEach((m) => {
+      if (!have.has(String(m.id))) {
+        frag.appendChild(buildRow(widget, m));
+      }
+    });
+    widget.els.list.insertBefore(frag, widget.els.sentinel || null);
+    watchViews(widget.els.list);
+    // the page landed: whatever the end of the list said before is over
+    widget.pageState = "more";
+    updateSentinel(widget);
+    maybeLoadMore(widget);
+  };
+
+  // what the list's end says: more to come, a page loading, the end, a page
+  // that failed (buildSentinel)
+  widget.setPageState = (state) => {
+    widget.pageState = state;
+    updateSentinel(widget);
+  };
+
+  // The view is loading again after a search ended: the list goes back to
+  // core's spinner
+  widget.showLoading = () => {
+    widget.els.list.replaceChildren(
+      messageRow(),
+      ...(widget.els.sentinel ? [widget.els.sentinel] : [])
+    );
+  };
+
+  // A view that starts over — a search begun or ended — is read from its
+  // start: the page goes back to the top (a route change does the same), the
+  // panel's list to its own
+  widget.resetScroll = () => {
+    if (variant === "page") {
+      window.scrollTo(0, 0);
+    } else {
+      scrollToTop(widget);
+    }
+  };
+
+  // Every search box of the page shows the search's words (setSearch)
+  widget.syncSearch = () => {
+    widget.els.searchInputs?.forEach((input) => {
+      if (input.value !== searchQuery) {
+        input.value = searchQuery;
+      }
+    });
+    if (!searchQuery) {
+      widget.closeTopSearch?.();
     }
   };
 
@@ -1376,7 +1798,6 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
     }
     old.replaceWith(buildRow(widget, m, {}));
     watchViews(widget.els.list);
-    applySearchFilter(widget);
   };
 
   widget.showError = () => {
@@ -1388,14 +1809,18 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
   widget.destroy = () => {
     widget.destroyed = true;
     widgets.delete(widget);
+    widget.moreObserver?.disconnect();
+    if (widget.moreOnScroll) {
+      window.removeEventListener("scroll", widget.moreOnScroll);
+    }
     // a reply dialog or lightbox opened from this widget's rows goes with it
     closeLayers();
     if (openMenuState && rootEl.contains(openMenuState.menu)) {
       closeMenu();
     }
-    // what the widget built goes with it too: the mount node is left as it
-    // was found, so it can be mounted again (a leftover board would fail the
-    // auto-mount's "already has a board" check for good)
+    // what the widget built goes with it too: the mount node is left as
+    // it was found, so it can be mounted again (a leftover board would fail
+    // the auto-mount's "already has a board" check for good)
     if (variant === "page") {
       mount.remove();
       widget.els.side?.remove();
@@ -1409,8 +1834,8 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
 
     // the page took its view with it: what it stored was that view's, and
     // another board (the home panel) must not go on showing or polling it
-    if (variant === "page" && tagFilter) {
-      switchView(null);
+    if (variant === "page" && (tagFilter || viewKind !== "feed")) {
+      switchView("feed", null);
       // a board still on screen elsewhere gets the whole feed back
       if (widgets.size > 0) {
         startShared();
@@ -3260,30 +3685,10 @@ function renderSide(widget) {
   const top = ranked.slice(0, 5);
 
   // search box — built once per widget; it must survive renderSide rebuilds
-  // or typing would wipe focus and text
+  // or typing would wipe focus and text (buildSearchBox)
   if (!widget.els.searchCard && !widget.noSearch) {
     const card = el("div", "shoutbox-side__card shoutbox-side__card--search");
-    const box = el("div", "shoutbox-side__search");
-    const icon = el("span", "shoutbox-side__search-icon");
-    icon.innerHTML = iconHTML("search");
-    const input = el("input", "shoutbox-side__search-input");
-    input.type = "search";
-    input.placeholder = i18n("shoutbox.side_search");
-    input.setAttribute("aria-label", i18n("shoutbox.side_search"));
-    input.addEventListener("input", () => {
-      searchQuery = input.value;
-      widgets.forEach(applySearchFilter);
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        input.value = "";
-        searchQuery = "";
-        widgets.forEach(applySearchFilter);
-      }
-    });
-    box.appendChild(icon);
-    box.appendChild(input);
-    card.appendChild(box);
+    card.appendChild(buildSearchBox(widget));
     widget.els.searchCard = card;
   }
 
@@ -3536,43 +3941,212 @@ function jumpToMessage(widget, id) {
   row.classList.add("shoutbox__item--new");
 }
 
-// Hide feed rows that don't match the sidebar search box.
-function applySearchFilter(widget) {
-  const list = widget.els.list;
-  if (!list) {
+// ── search, tabs, tag row, the list's end (the page variant) ─────────────────
+
+// The search box, as both of its surfaces use it (the sidebar's card on wide
+// screens, the header under the title bar on narrow ones): the theme's field
+// pill and one input. Every box shows the same words (widget.syncSearch);
+// Escape leaves the search.
+function buildSearchBox(widget) {
+  const box = el("div", "shoutbox-side__search");
+  const icon = el("span", "shoutbox-side__search-icon");
+  icon.innerHTML = searchIconHTML();
+  const input = el("input", "shoutbox-side__search-input");
+  input.type = "search";
+  input.placeholder = i18n("shoutbox.side_search");
+  input.setAttribute("aria-label", i18n("shoutbox.side_search"));
+  input.value = searchQuery;
+  input.addEventListener("input", () => setSearch(input.value));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setSearch("");
+    }
+  });
+  box.appendChild(icon);
+  box.appendChild(input);
+  (widget.els.searchInputs ||= []).push(input);
+  return box;
+}
+
+// One of the narrow screens' tabs: a link to its view, marked as the one
+// shown
+function buildTab(labelKey, href, active) {
+  const tab = makeLink(href, "shoutbox__tab");
+  tab.textContent = i18n(labelKey);
+  if (active) {
+    tab.classList.add("is-active");
+    tab.setAttribute("aria-current", "page");
+  }
+  return tab;
+}
+
+// The narrow screens' tag row: every tag of the board as a pill, "All"
+// ahead of it — another way to the tag views the sidebar's Tags card and
+// the #tags in the text lead to
+function fillTagRow(widget) {
+  const row = widget.els.tagRow;
+  if (!row || widget.destroyed) {
     return;
   }
-  const q = searchQuery.trim().toLowerCase();
-  let visible = 0;
-  if (q) {
-    list.querySelectorAll(".shoutbox__item").forEach((li) => {
-      const m = messages.get(parseInt(li.dataset.id, 10));
-      const hit = (m?.message || "").toLowerCase().includes(q);
-      li.classList.toggle("shoutbox--hidden", !hit);
-      if (hit) {
-        visible++;
-      }
-    });
-  } else {
-    list
-      .querySelectorAll(".shoutbox__item.shoutbox--hidden")
-      .forEach((li) => li.classList.remove("shoutbox--hidden"));
-  }
-  let empty = widget.els.searchEmpty;
-  if (!empty) {
-    empty = el("li", "shoutbox__msg shoutbox__search-empty");
-    widget.els.searchEmpty = empty;
-  }
-  empty.textContent = i18n("shoutbox.side_no_results");
-  if (q && visible === 0) {
-    if (!empty.isConnected) {
-      list.appendChild(empty);
+  loadTagList().then((tags) => {
+    if (widget.destroyed) {
+      return;
     }
-    empty.hidden = false;
+    row.replaceChildren();
+    const pill = (label, href, active) => {
+      const a = makeLink(href, "shoutbox__tagpill");
+      a.textContent = label;
+      if (active) {
+        a.classList.add("is-active");
+        a.setAttribute("aria-current", "page");
+      }
+      return a;
+    };
+    row.appendChild(
+      pill(i18n("shoutbox.tagrow_all"), "/shoutbox", isPlainFeed())
+    );
+    tags.forEach(({ name }) =>
+      row.appendChild(
+        pill(
+          `#${name}`,
+          `/shoutbox?tag=${encodeURIComponent(name)}`,
+          viewKind === "feed" && tagFilter === name
+        )
+      )
+    );
+    row.hidden = tags.length === 0;
+  });
+}
+
+// Above a search's results: how many moments the board has for the words,
+// and the way out of the search
+function buildSearchNote() {
+  const li = el("li", "shoutbox__search-note");
+  li.appendChild(
+    el(
+      "span",
+      "shoutbox__search-note-text",
+      i18n("shoutbox.search_results", { count: searchTotal, term: searchQuery })
+    )
+  );
+  const clear = el(
+    "button",
+    "btn btn-flat no-text shoutbox__search-note-clear"
+  );
+  clear.type = "button";
+  clear.title = i18n("shoutbox.search_clear");
+  clear.setAttribute("aria-label", i18n("shoutbox.search_clear"));
+  clear.innerHTML = iconHTML("xmark");
+  clear.addEventListener("click", () => setSearch(""));
+  li.appendChild(clear);
+  return li;
+}
+
+// The row under the last card of the page variant's list: empty while more
+// pages follow — it only has to come near the viewport (600px, the distance
+// core's topic lists prefetch at) for the next one to be asked for — and a
+// line of text while a page loads, at the end, or when one failed.
+function buildSentinel(widget) {
+  const li = el("li", "shoutbox__more");
+  const text = el("span", "shoutbox__more-text");
+  li.appendChild(text);
+  li.hidden = true;
+  li.addEventListener("click", () => {
+    if (widget.pageState === "error") {
+      loadOlder();
+    }
+  });
+  widget.els.sentinel = li;
+  widget.els.sentinelText = text;
+  widget.pageState = "more";
+  if (typeof IntersectionObserver !== "undefined") {
+    widget.moreObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadOlder();
+        }
+      },
+      { rootMargin: LOAD_MORE_ROOT_MARGIN }
+    );
+    widget.moreObserver.observe(li);
   } else {
-    empty.hidden = true;
-    empty.remove();
+    // a browser without IntersectionObserver: the scroll does the watching
+    widget.moreOnScroll = () => maybeLoadMore(widget);
+    window.addEventListener("scroll", widget.moreOnScroll, { passive: true });
   }
+  return li;
+}
+
+// What the sentinel says, from the view's paging state. Until the view
+// landed it is not there; with more to come and none on its way it is blank.
+function updateSentinel(widget) {
+  const li = widget.els.sentinel;
+  if (!li) {
+    return;
+  }
+  const failed = widget.pageState === "error";
+  const loadingPage = pageLoading || widget.pageState === "loading";
+  li.hidden = !loaded;
+  widget.els.sentinelText.textContent = !loaded
+    ? ""
+    : loadingPage
+      ? i18n("shoutbox.more_loading")
+      : failed
+        ? i18n("shoutbox.more_retry")
+        : moreAvailable
+          ? ""
+          : // a search that found nothing says so in its note already
+            searchQuery && searchTotal === 0
+            ? ""
+            : i18n("shoutbox.more_end");
+  li.classList.toggle("is-error", loaded && failed);
+  li.classList.toggle(
+    "is-idle",
+    loaded && moreAvailable && !loadingPage && !failed
+  );
+}
+
+// Is the list's end near the viewport (the sentinel's own margin, 600px)? —
+// the question asked after a page landed and, without an
+// IntersectionObserver, on every scroll
+function sentinelNear(widget) {
+  const sentinel = widget.els.sentinel;
+  if (widget.destroyed || !sentinel?.isConnected || !moreAvailable) {
+    return false;
+  }
+  return sentinel.getBoundingClientRect().top < innerHeight + LOAD_MORE_PX;
+}
+
+// A page that did not fill the screen asks for the next one at once: the
+// sentinel stays near the viewport then, and will not report intersecting
+// again on its own
+function maybeLoadMore(widget) {
+  if (sentinelNear(widget)) {
+    loadOlder();
+  }
+}
+
+// The list has nothing to show once the view landed: the feed's own
+// "nothing yet" (a search's note above the empty list says it found nothing).
+function showEmptyState(widget) {
+  if (!widget.els.list || widget.els.list.querySelector(".shoutbox__msg")) {
+    return;
+  }
+  widget.els.list.insertBefore(
+    el("li", "shoutbox__msg", i18n("shoutbox.empty")),
+    widget.els.sentinel || null
+  );
+}
+
+function showEmptyStateIfNeeded(widget) {
+  if (loaded && !searchQuery && listRows().length === 0) {
+    showEmptyState(widget);
+  }
+}
+
+function hideEmptyState(widget) {
+  widget.els.list.querySelector(".shoutbox__msg")?.remove();
 }
 
 function loadTagList() {
@@ -3807,18 +4381,6 @@ function fillTagsCard(widget) {
       list.appendChild(a);
     });
   });
-}
-
-function showEmptyStateIfNeeded(widget) {
-  if (widget.els.list.children.length === 0) {
-    widget.els.list.appendChild(
-      el("li", "shoutbox__msg", i18n("shoutbox.empty"))
-    );
-  }
-}
-
-function hideEmptyState(widget) {
-  widget.els.list.querySelector(".shoutbox__msg")?.remove();
 }
 
 // a message is sendable with text, or with at least one finished upload

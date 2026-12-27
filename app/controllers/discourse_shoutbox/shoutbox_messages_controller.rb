@@ -20,13 +20,23 @@ module DiscourseShoutbox
       end
     end
 
-    # The sidebar's "Popular" card: top-level moments by heat, best first —
-    # likes and replies weigh, age fades them (ShoutboxMessage.popular).
+    # The ranking — top-level moments by heat, best first: likes and replies
+    # weigh, age fades them (ShoutboxMessage.popular). The sidebar card takes
+    # the top of it (`limit` rows, 20 by default); the Popular view pages
+    # through it with `offset`. `more` says whether a next page follows and
+    # `next` is the offset to ask for it with.
     def popular
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
+      offset = [params[:offset].to_i, 0].max
+      limit = params[:limit].to_i
+      limit = POPULAR_DISPLAYED unless limit.between?(1, 50)
+      messages, more = ShoutboxMessage.popular(limit: limit, offset: offset)
+
       render json: {
-        messages: serialize_messages(ShoutboxMessage.popular(limit: POPULAR_DISPLAYED)),
+        messages: serialize_messages(messages),
+        more: more,
+        next: offset + limit,
       }
     end
 
@@ -64,6 +74,17 @@ module DiscourseShoutbox
       }
     end
 
+    # GET /shoutbox/messages.json — the board, a page at a time.
+    #
+    #   (no cursor)     the first page: the pinned moments ahead of the
+    #                   newest others, each with its direct replies
+    #   ?before_id=N    the page after: the moments older than the cursor
+    #                   the page before ended with (`before`)
+    #   ?after_id=N     what landed after N (the live catch-up poll)
+    #   ?tag=name       only the moments carrying that tag
+    #
+    # `more` says whether another page follows; `before` is the cursor to
+    # ask for it with.
     def list
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
@@ -79,47 +100,84 @@ module DiscourseShoutbox
 
       # every row comes with its author and its parent's author loaded
       # (ShoutboxMessage::LOAD_WITH): serializing costs no query per message
-      messages =
-        if (after_id = params[:after_id].to_i).positive?
+      if (after_id = params[:after_id].to_i).positive?
+        messages =
           base
             .where("id > ?", after_id)
             .order(:id)
             .includes(ShoutboxMessage::LOAD_WITH)
             .limit(SiteSetting.shoutbox_messages_displayed)
             .to_a
-        else
-          top =
-            (
-              base
-                .where(pinned: true, reply_to_id: nil)
-                .includes(ShoutboxMessage::LOAD_WITH)
-                .recent
-                .limit(SiteSetting.shoutbox_messages_displayed)
-                .reverse +
-                base
-                  .where(pinned: false, reply_to_id: nil)
-                  .includes(ShoutboxMessage::LOAD_WITH)
-                  .recent
-                  .limit(SiteSetting.shoutbox_messages_displayed)
-                  .reverse
-            )
-          replies =
-            if top.empty?
-              []
-            else
-              ShoutboxMessage
-                .where(reply_to_id: top.map(&:id))
-                .includes(ShoutboxMessage::LOAD_WITH)
-                .order(:id)
-                .to_a
-            end
-          (top + replies).sort_by(&:id)
-        end
+        more = nil
+        cursor = nil
+      elsif (before = params[:before_id].to_i).positive?
+        top, more, cursor = moments_page(base, before: before)
+        messages = (top + replies_under(top)).sort_by(&:id)
+      else
+        pinned =
+          base
+            .where(pinned: true, reply_to_id: nil)
+            .includes(ShoutboxMessage::LOAD_WITH)
+            .recent
+            .limit(SiteSetting.shoutbox_messages_displayed)
+            .reverse
+        top, more, cursor = moments_page(base)
+        moments = pinned + top
+        messages = (moments + replies_under(moments)).sort_by(&:id)
+      end
 
       payload = { messages: serialize_messages(messages), viewer: viewer_payload }
+      unless after_id.positive?
+        payload[:more] = more
+        payload[:before] = cursor
+      end
       # a tag view also learns which site tag it is showing
       payload[:tag] = site_tag(@tag_filter) if @tag_filter
       render json: payload
+    end
+
+    # GET /shoutbox/search.json?q=words[&before_id=N] — every moment whose
+    # text holds the words, newest first, paged the way the board pages.
+    # Replies are reached through the moment they answer, so only moments
+    # are searched. `total` counts every match, for the results line.
+    def search
+      return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
+
+      # a search scans the table: bounded per visitor, and per address for
+      # whoever is not signed in
+      limiter =
+        if current_user
+          RateLimiter.new(current_user, "shoutbox-search", 60, 1.minute)
+        else
+          RateLimiter.new(nil, "shoutbox-search-#{request.remote_ip}", 60, 1.minute)
+        end
+      limiter.performed!
+
+      q = params[:q].to_s.strip
+      scope = ShoutboxMessage.where(reply_to_id: nil)
+      if q.present?
+        pattern = "%#{ShoutboxMessage.sanitize_sql_like(q)}%"
+        scope = scope.where("message ILIKE ?", pattern)
+      end
+      total = scope.count
+      if (before = params[:before_id].to_i).positive?
+        scope = scope.where("id < ?", before)
+      end
+
+      page = SiteSetting.shoutbox_messages_displayed
+      # one row over the page tells whether a next page is there
+      rows = scope.includes(ShoutboxMessage::LOAD_WITH).recent.limit(page + 1).to_a
+      more = rows.size > page
+      rows = rows.first(page)
+
+      render json: {
+        messages: serialize_messages(rows.reverse),
+        viewer: viewer_payload,
+        more: more,
+        before: rows.last&.id,
+        total: total,
+        q: q,
+      }
     end
 
     def create
@@ -354,6 +412,33 @@ module DiscourseShoutbox
     end
 
     private
+
+    # One page of the moments nobody pinned, oldest last, and whether older
+    # ones follow: [rows, more, cursor]. `cursor` is the oldest moment on the
+    # page — the id the next page is asked for — and nil on a page that holds
+    # none, which is then also the last (every other moment fitted in). With
+    # `before` the page is the one after that cursor. One row over the page
+    # size is read, to know whether there is a next one.
+    def moments_page(base, before: nil)
+      page = SiteSetting.shoutbox_messages_displayed
+      rows = base.where(reply_to_id: nil, pinned: false)
+      rows = rows.where("id < ?", before) if before
+      rows = rows.includes(ShoutboxMessage::LOAD_WITH).recent.limit(page + 1).to_a
+      more = rows.size > page
+      rows = rows.first(page)
+      [rows.reverse, more, rows.last&.id]
+    end
+
+    # the direct replies of a page's moments, oldest first
+    def replies_under(moments)
+      return [] if moments.empty?
+
+      ShoutboxMessage
+        .where(reply_to_id: moments.map(&:id))
+        .includes(ShoutboxMessage::LOAD_WITH)
+        .order(:id)
+        .to_a
+    end
 
     def ensure_shoutbox_enabled
       raise Discourse::InvalidAccess unless DiscourseShoutbox.enabled?
