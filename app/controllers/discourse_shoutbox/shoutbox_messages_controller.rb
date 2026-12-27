@@ -34,7 +34,10 @@ module DiscourseShoutbox
     def show
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
-      message = ShoutboxMessage.find_by(id: params[:id])
+      message =
+        ShoutboxMessage
+          .includes(ShoutboxMessage::LOAD_WITH)
+          .find_by(id: params[:id])
       raise Discourse::NotFound unless message
 
       # the whole conversation tree under this message (nested replies too)
@@ -50,7 +53,9 @@ module DiscourseShoutbox
              SELECT id FROM tree
            )",
           root: message.id,
-        ).order(id: :desc)
+        )
+          .includes(ShoutboxMessage::LOAD_WITH)
+          .order(id: :desc)
 
       render json: {
         message: serialize_messages(message),
@@ -72,23 +77,42 @@ module DiscourseShoutbox
           ShoutboxMessage.all
         end
 
+      # every row comes with its author and its parent's author loaded
+      # (ShoutboxMessage::LOAD_WITH): serializing costs no query per message
       messages =
         if (after_id = params[:after_id].to_i).positive?
-          base.where("id > ?", after_id).order(:id).limit(
-            SiteSetting.shoutbox_messages_displayed,
-          )
+          base
+            .where("id > ?", after_id)
+            .order(:id)
+            .includes(ShoutboxMessage::LOAD_WITH)
+            .limit(SiteSetting.shoutbox_messages_displayed)
+            .to_a
         else
           top =
             (
-              base.where(pinned: true, reply_to_id: nil).recent.limit(
-                SiteSetting.shoutbox_messages_displayed,
-              ).reverse +
-                base.where(pinned: false, reply_to_id: nil).recent.limit(
-                  SiteSetting.shoutbox_messages_displayed,
-                ).reverse
+              base
+                .where(pinned: true, reply_to_id: nil)
+                .includes(ShoutboxMessage::LOAD_WITH)
+                .recent
+                .limit(SiteSetting.shoutbox_messages_displayed)
+                .reverse +
+                base
+                  .where(pinned: false, reply_to_id: nil)
+                  .includes(ShoutboxMessage::LOAD_WITH)
+                  .recent
+                  .limit(SiteSetting.shoutbox_messages_displayed)
+                  .reverse
             )
           replies =
-            top.empty? ? [] : ShoutboxMessage.where(reply_to_id: top.map(&:id)).order(:id).to_a
+            if top.empty?
+              []
+            else
+              ShoutboxMessage
+                .where(reply_to_id: top.map(&:id))
+                .includes(ShoutboxMessage::LOAD_WITH)
+                .order(:id)
+                .to_a
+            end
           (top + replies).sort_by(&:id)
         end
 
@@ -131,7 +155,7 @@ module DiscourseShoutbox
           DiscourseShoutbox.notify!(message.reply_to.user, :shoutbox_reply, current_user, message)
           notified_ids << message.reply_to.user_id
         end
-        message.message.scan(/@([a-zA-Z0-9_\-.]+)/).flatten.map(&:downcase).uniq.each do |name|
+        ShoutboxMessage.mentions_in(message.message).each do |name|
           mentioned = User.find_by(username_lower: name)
           next if mentioned.nil? || notified_ids.include?(mentioned.id)
           DiscourseShoutbox.notify!(mentioned, :shoutbox_mention, current_user, message)
@@ -145,9 +169,10 @@ module DiscourseShoutbox
     end
 
     # Composer image upload: stores the file through Discourse's own Upload
-    # pipeline (size/type limits, SHA dedup, CDN) and hands back its
-    # upload:// short URL. The client embeds it as standard image markdown —
-    # no shoutbox-specific storage or columns.
+    # pipeline (the site's usual type and size limits for this user, SHA
+    # dedup, CDN) and hands back its upload:// short URL. The client embeds
+    # it as standard image markdown — no shoutbox-specific storage or
+    # columns.
     def upload
       return render_json_error(I18n.t("shoutbox.not_allowed")) unless guardian.can_post_shoutbox?
 
@@ -157,12 +182,13 @@ module DiscourseShoutbox
       return render_json_error(I18n.t("shoutbox.upload_failed")) if file.blank?
 
       begin
+        # NOT for_site_setting: that route is for staff editing site settings
+        # and refuses every other uploader
         upload =
           UploadCreator.new(
             file.tempfile,
             file.original_filename,
             type: "shoutbox",
-            for_site_setting: true,
           ).create_for(current_user.id)
 
         if upload.errors.empty?
@@ -191,6 +217,9 @@ module DiscourseShoutbox
       message = ShoutboxMessage.find_by(id: params[:id])
       raise Discourse::NotFound unless message
       raise Discourse::InvalidAccess unless message.user_id == current_user.id
+      # an author who may no longer post (silenced, below the trust level)
+      # may no longer rewrite what they posted either
+      raise Discourse::InvalidAccess unless guardian.can_post_shoutbox?
 
       message.message = params[:message].to_s.strip
       message.edited_at = Time.zone.now
@@ -244,6 +273,13 @@ module DiscourseShoutbox
       raise Discourse::NotFound unless message
 
       message.update!(pinned: !message.pinned)
+      if message.user_id != current_user.id
+        DiscourseShoutbox.log_staff_action(
+          current_user,
+          message.pinned ? :pinned_message : :unpinned_message,
+          message,
+        )
+      end
       MessageBus.publish(
         DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
         { type: "pinned", id: message.id, pinned: message.pinned },
@@ -251,14 +287,41 @@ module DiscourseShoutbox
       render json: success_json.merge(pinned: message.pinned)
     end
 
-    # Fire-and-forget impression counter: the client posts it once per
-    # message per session when the row first scrolls into view.
+    # Fire-and-forget impression counter: the client posts the ids of the
+    # messages that came into view — a screenful per request, or one id.
+    # Visitors may count when the board is open to them, but only so often
+    # from one address: the number is a courtesy, not a bill.
     def view
-      message = ShoutboxMessage.find_by(id: params[:id])
-      raise Discourse::NotFound unless message
+      if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
+        raise Discourse::InvalidAccess
+      end
 
-      message.increment!(:views)
-      render json: success_json.merge(views: message.views)
+      RateLimiter
+        .new(nil, "shoutbox-view-#{request.remote_ip}", 30, 1.minute)
+        .performed!
+
+      sent = request.request_parameters
+      raw = sent[:ids] || sent[:id] || params[:id]
+      raw = raw.values if raw.is_a?(Hash)
+      ids =
+        Array(raw)
+          .filter_map { |v| Integer(v.to_s, exception: false) }
+          .uniq
+          .first(100)
+      return render json: success_json if ids.empty?
+
+      # one viewer counts once per message for a while, whoever sends the
+      # request again: the viewer is the signed-in user, else the address
+      viewer_key = current_user&.id || request.remote_ip
+      fresh = ids.select do |id|
+        Discourse.redis.set("shoutbox-view:#{viewer_key}:#{id}", 1, ex: 10.minutes, nx: true)
+      end
+      return render json: success_json if fresh.empty?
+
+      ShoutboxMessage.where(id: fresh).update_all("views = views + 1")
+      # the one-id form answers with the new count, as it always did
+      views = ShoutboxMessage.where(id: ids.first).pick(:views)
+      render json: success_json.merge(views: views)
     end
 
     def tags
@@ -277,8 +340,16 @@ module DiscourseShoutbox
       raise Discourse::NotFound unless message
       raise Discourse::InvalidAccess unless guardian.can_delete_shoutbox_message?(message)
 
-      message.destroy!
-      MessageBus.publish(DiscourseShoutbox::MESSAGE_BUS_CHANNEL, { type: "deleted", id: message.id })
+      # staff removing somebody else's moment goes on record
+      if message.user_id != current_user.id
+        DiscourseShoutbox.log_staff_action(
+          current_user,
+          :deleted_message,
+          message,
+        )
+      end
+      # the moment and everything answered under it, in one go
+      ShoutboxMessage.remove_threads!(message.id)
       render json: success_json
     end
 
@@ -332,11 +403,12 @@ module DiscourseShoutbox
     def serialize_messages(records)
       list =
         if records.is_a?(Array) || records.is_a?(ActiveRecord::Relation)
-          records
+          records.to_a
         else
           [records]
         end
       media = upload_media(list)
+      liked_ids = liked_ids_for(list)
       result =
         list.map do |record|
           ShoutboxMessageSerializer.new(
@@ -344,9 +416,27 @@ module DiscourseShoutbox
             scope: guardian,
             root: false,
             media: media[record.id] || {},
+            liked_ids: liked_ids,
           ).as_json
         end
-      records.is_a?(Array) || records.is_a?(ActiveRecord::Relation) ? result : result.first
+      if records.is_a?(Array) || records.is_a?(ActiveRecord::Relation)
+        result
+      else
+        result.first
+      end
+    end
+
+    # Which of a batch's messages the viewer has liked, asked once for the
+    # whole batch — not once per message inside the serializer. Empty for a
+    # visitor.
+    def liked_ids_for(records)
+      if current_user.blank? || records.empty?
+        return []
+      end
+
+      ShoutboxLike
+        .where(user: current_user, shoutbox_message_id: records.map(&:id))
+        .pluck(:shoutbox_message_id)
     end
 
     # Every upload:// image of the batch in ONE query: record id => { short url

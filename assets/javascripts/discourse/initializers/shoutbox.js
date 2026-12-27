@@ -74,6 +74,41 @@ const scanMounts = (siteSettings) => {
   ensureHomePanel(siteSettings);
 };
 
+// What the board built. It changes the DOM constantly — the poll, live
+// events, popovers, carousels — and none of that is a page change.
+const BOARD_ROOTS = [
+  ".shoutbox",
+  ".shoutbox-page-wrap",
+  ".shoutbox-home-panel",
+  ".shoutbox-detail-wrap",
+  ".shoutbox__reply-overlay",
+  ".shoutbox__lightbox",
+].join(", ");
+
+// a node that carries a mount, or holds one that is new to the page
+const bringsMount = (node) =>
+  node instanceof Element &&
+  (node.hasAttribute("data-shoutbox-mount") ||
+    node.querySelector("[data-shoutbox-mount]") !== null);
+
+// whether a change anywhere on the page may have moved a mount or the home
+// panel's anchor: a mount coming in, anything leaving while mounts exist (a
+// mount may leave with a whole subtree), or the page area re-rendering. The
+// sidebar and the other panels around it are not watched.
+const isPageChange = (record) => {
+  const target = record.target;
+  if (!(target instanceof Element) || target.closest(BOARD_ROOTS)) {
+    return false;
+  }
+  if ([...record.addedNodes].some(bringsMount)) {
+    return true;
+  }
+  if (mounted.size > 0 && record.removedNodes.length > 0) {
+    return true;
+  }
+  return target.closest("#main-outlet") !== null;
+};
+
 export default apiInitializer((api) => {
   const siteSettings = api.container.lookup("service:site-settings");
 
@@ -132,8 +167,14 @@ export default apiInitializer((api) => {
   });
 
   // Ember re-renders can remove/re-add list containers at any time — watch
-  // for it so the homepage panel and custom mounts stay attached.
-  const observer = new MutationObserver(scheduleScan);
+  // for it so the homepage panel and custom mounts stay attached. Every
+  // mutation batch is read first (isPageChange): only the ones that can
+  // concern the mounts lead to a scan.
+  const observer = new MutationObserver((records) => {
+    if (records.some(isPageChange)) {
+      scheduleScan();
+    }
+  });
   observer.observe(document.body, { childList: true, subtree: true });
 
   if (siteSettings.shoutbox_sidebar_link) {

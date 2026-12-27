@@ -38,6 +38,7 @@ register_asset "stylesheets/common/shoutbox.scss"
   repeat
   chart-column
   share
+  user
 ].each { |name| register_svg_icon(name) }
 
 module ::DiscourseShoutbox
@@ -54,6 +55,9 @@ module ::DiscourseShoutbox
     shoutbox_mention: 1103,
   }.freeze
 
+  # A notification about a moment. It names the moment by its own page, and
+  # carries the id: when the moment is removed, the notifications that led
+  # to it go with it (ShoutboxMessage.remove_threads!).
   def self.notify!(user, type, acting_user, message)
     return if user.nil? || acting_user.nil? || user.id == acting_user.id
     Notification.create!(
@@ -62,11 +66,25 @@ module ::DiscourseShoutbox
       data: {
         display_username: acting_user.username,
         topic_title: message.message.to_s[0, 120],
-        url: "/shoutbox#m-#{message.id}",
+        url: "/shoutbox/m/#{message.id}",
+        message_id: message.id,
       }.to_json,
     )
   rescue StandardError => e
     Rails.logger.warn("[discourse-shoutbox] notification failed: #{e}")
+  end
+
+  # A staff action on somebody else's moment, in the staff action log. Core
+  # has no action ids for plugin content, so it goes under the generic
+  # custom staff action (StaffActionLogger#log_custom), named by `action`.
+  def self.log_staff_action(actor, action, message)
+    StaffActionLogger.new(actor).log_custom(
+      "shoutbox_#{action}",
+      subject: "moment ##{message.id}",
+      context: "/shoutbox/m/#{message.id}",
+      author: message.user&.username,
+      excerpt: message.message.to_s[0, 120],
+    )
   end
 
   # Standalone gate: the shoutbox no longer depends on any other plugin's
@@ -83,11 +101,21 @@ after_initialize do
   end
 
   add_to_class(:guardian, :can_post_shoutbox?) do
-    authenticated? && user.trust_level.to_i >= SiteSetting.shoutbox_min_trust_level
+    # who may post: signed in, allowed to speak at all (neither silenced nor
+    # suspended — core's own gate for creating topics and posts), and past
+    # the trust level the site asks for
+    authenticated? && !is_silenced? && !user.suspended? &&
+      user.trust_level.to_i >= SiteSetting.shoutbox_min_trust_level
   end
 
   add_to_class(:guardian, :can_delete_shoutbox_message?) do |message|
     user&.staff? || message.user_id == user&.id
+  end
+
+  # A deleted user's moments go with them, whole threads included
+  # (ShoutboxMessage.remove_user_content!)
+  DiscourseEvent.on(:user_destroyed) do |user|
+    ShoutboxMessage.remove_user_content!(user.id)
   end
 
   # Paths are relative to this plugin.rb (require_relative "…/app/..." with a
@@ -122,6 +150,10 @@ after_initialize do
       post "/messages/:id/like" => "shoutbox_messages#like", defaults: { format: :json }
       post "/messages/:id/pin" => "shoutbox_messages#pin", defaults: { format: :json }
       post "/messages/:id/view" => "shoutbox_messages#view", defaults: { format: :json }
+      # a moment counts as seen once its card is on screen; the boards report
+      # a whole screenful at a time (ids[]). The per-id form is the older
+      # clients', kept until every cached script has turned over.
+      post "/messages/view" => "shoutbox_messages#view", defaults: { format: :json }
       get "/tags" => "shoutbox_messages#tags", defaults: { format: :json }
       delete "/messages/:id" => "shoutbox_messages#destroy", defaults: { format: :json }
     end

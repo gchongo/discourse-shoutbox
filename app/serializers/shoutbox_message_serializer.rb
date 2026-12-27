@@ -1,9 +1,23 @@
 # frozen_string_literal: true
 
 class ShoutboxMessageSerializer < ::ApplicationSerializer
-  attributes :id, :message, :color, :created_at, :can_delete, :can_edit,
-             :like_count, :liked, :edited, :pinned, :views,
-             :reply_to_id, :reply_count, :reply_to_username, :tags, :media
+  attributes :id,
+             :message,
+             :color,
+             :created_at,
+             :edited_at,
+             :can_delete,
+             :can_edit,
+             :like_count,
+             :liked,
+             :edited,
+             :pinned,
+             :views,
+             :reply_to_id,
+             :reply_count,
+             :reply_to_username,
+             :tags,
+             :media
 
   has_one :user, serializer: ::BasicUserSerializer, embed: :objects
 
@@ -27,8 +41,16 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
     object.user_id == scope.user.id
   end
 
+  # Whether the viewer liked this message. The controller asks once for the
+  # whole list it serializes and hands the liked ids in (`liked_ids`, the way
+  # `media` arrives); a serializer built without them asks for its message.
   def liked
     return false if scope.blank? || scope.user.blank?
+
+    liked_ids = options[:liked_ids]
+    if liked_ids
+      return liked_ids.include?(object.id)
+    end
 
     object.shoutbox_likes.exists?(user_id: scope.user.id)
   end

@@ -35,8 +35,8 @@ shoutbox:
     depends_on:
       - "shoutbox_enabled"
   shoutbox_max_stored:
-    default: 1000
-    min: 100
+    default: 0
+    min: 0
     max: 100000
     depends_on:
       - "shoutbox_enabled"

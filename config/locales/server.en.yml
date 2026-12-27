@@ -7,7 +7,7 @@ en:
     shoutbox_min_trust_level: "Minimum trust level required to post messages."
     shoutbox_max_length: "Maximum length of a message."
     shoutbox_messages_displayed: "Number of messages shown in the board."
-    shoutbox_max_stored: "Maximum number of messages stored (oldest are pruned)."
+    shoutbox_max_stored: "How many top-level messages the board keeps. Past this number the oldest ones that are not pinned are removed together with all their replies. 0 keeps everything. Pinned messages are never removed."
     shoutbox_rate_limit_per_minute: "How many messages a user can post per minute."
     shoutbox_new_tags: "A #tag in a message is one of the site's tags. Who may introduce a tag the site does not have yet by typing it in a message? It is created as a site tag, usable on topics too."
     shoutbox_new_tags_site: "The same members who can create tags on topics"
@@ -16,3 +16,4 @@ en:
   shoutbox:
     not_allowed: "You are not allowed to post messages here."
     upload_failed: "Image upload failed. Try a different file."
+    too_many_images: "A message can hold at most {{count}} images."

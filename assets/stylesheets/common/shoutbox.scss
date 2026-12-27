@@ -572,6 +572,21 @@ a.shoutbox__login {
   min-width: 0;
 }
 
+// Every compose surface is a drop zone for pictures (the shared toolbar's
+// host). While a file is held over one, the column says so — the drop
+// uploads it. An inset ring: nothing moves.
+.shoutbox__dropzone {
+  border-radius: var(--shoutbox-radius-md);
+  transition:
+    background-color var(--shoutbox-motion),
+    box-shadow var(--shoutbox-motion);
+
+  &.is-dragover {
+    background-color: var(--shoutbox-hover);
+    box-shadow: inset 0 0 0 2px var(--shoutbox-accent);
+  }
+}
+
 // The auto-growing textareas (composer, reply, comment, in-place editor).
 // Inline, like X and Discourse's own quick-reply: no box, the caret is the
 // focus indicator — the theme exempts text entry from its focus ring too.
@@ -822,6 +837,23 @@ a.shoutbox__login {
   height: 2.5em;
 }
 
+// the silhouette standing in for a gone author's picture (it carries the
+// picture's own class, so it takes that size)
+.shoutbox__avatar-gone {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--shoutbox-muted);
+  background: var(--shoutbox-surface-sunken);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-avatar);
+
+  .d-icon {
+    width: 55%;
+    height: 55%;
+  }
+}
+
 // anchors the editor's popovers and the row menu
 .shoutbox__card-main-col {
   position: relative;
@@ -878,6 +910,17 @@ a.shoutbox__login {
   color: var(--shoutbox-text);
   text-decoration: underline;
   text-underline-offset: 0.15em;
+}
+
+// Phones: a flag pill keeps its icon alone. With their words (68px and 65px)
+// Pinned and Edited squeezed the author line to an ellipsis on a 390px
+// screen, and to "P…" on a 320px one. The word is still the pill's name to
+// assistive tech (aria-label).
+@media (width < 40rem) {
+  :is(.shoutbox, .shoutbox-detail, .shoutbox__reply-overlay)
+    .shoutbox__pill-label {
+    display: none;
+  }
 }
 
 .shoutbox__text {
@@ -2657,11 +2700,12 @@ html.shoutbox-layer-open {
   color: var(--shoutbox-muted);
 }
 
-// @mentions and #tags in message text: the theme's in-post link (accent,
-// hairline underline that turns solid on hover). The board is monochrome, so
-// they also carry 600 to read as links.
+// @mentions, #tags and addresses in message text: the theme's in-post link
+// (accent, hairline underline that turns solid on hover). The board is
+// monochrome, so they also carry 600 to read as links.
 .shoutbox__mention,
-.shoutbox__tag {
+.shoutbox__tag,
+.shoutbox__link {
   font-weight: 600;
   color: var(--shoutbox-accent);
   text-decoration: underline;
@@ -2674,6 +2718,11 @@ html.shoutbox-layer-open {
     color: var(--shoutbox-accent);
     text-decoration-color: currentcolor;
   }
+}
+
+// an address can be long: it wraps anywhere, never widens its card
+.shoutbox__link {
+  overflow-wrap: anywhere;
 }
 
 // ── 14. narrow screens (the theme's phone step) ──────────────────────────────

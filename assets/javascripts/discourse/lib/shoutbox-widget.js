@@ -121,6 +121,72 @@ const catchUp = () => {
   loadMessages(maxId());
 };
 
+// ── view counts ──────────────────────────────────────────────────────────────
+// A moment counts as seen once its card is on screen. The server is told in
+// batches, a few seconds apart, and each moment once per page load (the
+// server keeps its own once-per-viewer rule as well).
+const VIEWS_FLUSH_MS = 4000;
+const viewsSeen = new Set();
+const viewsQueued = new Set();
+const rowIds = new WeakMap(); // a card being watched → its moment's id
+let viewsTimer = null;
+let viewsObserver = null;
+
+function noteView(id) {
+  if (!id || viewsSeen.has(id)) {
+    return;
+  }
+  viewsSeen.add(id);
+  viewsQueued.add(id);
+  viewsTimer ||= setTimeout(flushViews, VIEWS_FLUSH_MS);
+}
+
+function flushViews() {
+  clearTimeout(viewsTimer);
+  viewsTimer = null;
+  const ids = [...viewsQueued];
+  viewsQueued.clear();
+  if (ids.length === 0) {
+    return;
+  }
+  ajax("/shoutbox/messages/view.json", { type: "POST", data: { ids } }).catch(
+    () => {
+      // a courtesy number: a report that did not land costs a count
+    }
+  );
+}
+
+window.addEventListener("pagehide", flushViews);
+
+// The cards in `scope` report their moment when they come into view — and
+// the scope itself, when it is a card (the detail page's moment)
+function watchViews(scope) {
+  if (typeof IntersectionObserver === "undefined" || !scope) {
+    return;
+  }
+  viewsObserver ||= new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          viewsObserver.unobserve(entry.target);
+          noteView(rowIds.get(entry.target));
+        }
+      });
+    },
+    { rootMargin: "0px 0px 200px 0px" }
+  );
+  const watch = (row) => {
+    const id = Number(row.dataset.id);
+    if (!id || viewsSeen.has(id) || rowIds.has(row)) {
+      return;
+    }
+    rowIds.set(row, id);
+    viewsObserver.observe(row);
+  };
+  watch(scope);
+  scope.querySelectorAll(".shoutbox__item[data-id]").forEach(watch);
+}
+
 // ── cached feed ──────────────────────────────────────────────────────────────
 // The last full feed payload is kept in localStorage so a repeat visit paints
 // at once instead of showing "…" for one network round trip. The request that
@@ -209,7 +275,9 @@ function hydrateFromCache() {
   return true;
 }
 
-// A #m-<id> permalink scrolls to its row and flashes it, once per page load.
+// A #m-<id> permalink (how the board used to link to a moment) scrolls to its
+// row and flashes it, once per page load. A moment that is not on the page —
+// a reply, or one older than the feed's window — has its own page.
 function handlePermalink() {
   if (permalinkHandled) {
     return;
@@ -220,13 +288,24 @@ function handlePermalink() {
     return;
   }
   setTimeout(() => {
+    let found = false;
+    let listed = false;
     widgets.forEach((w) => {
-      const row = w.els?.list?.querySelector?.(`[data-id="${h[1]}"]`);
+      const list = w.els?.list;
+      if (!list?.querySelector) {
+        return;
+      }
+      listed = true;
+      const row = list.querySelector(`[data-id="${h[1]}"]`);
       if (row) {
+        found = true;
         row.scrollIntoView({ block: "center", behavior: scrollBehavior() });
         row.classList.add("shoutbox__item--new");
       }
     });
+    if (listed && !found) {
+      DiscourseURL.routeTo(`/shoutbox/m/${h[1]}`);
+    }
   }, 300);
 }
 
@@ -562,7 +641,11 @@ function loadEmojis() {
 const EMOJI_SPLIT = /(:[a-zA-Z0-9_+-]+:)/g;
 // non-global twin of the splitter (a /g regex keeps state across .test calls)
 const EMOJI_SHORTCODE_RE = /:[a-zA-Z0-9_+-]+:/;
-const MENTION_SPLIT = /(@[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)/g;
+// an @name, with the character it follows: a name is not named inside an
+// address or a mail one ("me@example.com" names nobody) — the character
+// before the @ must not be a word character or a dot
+const MENTION_SPLIT =
+  /(^|[^\w.])@[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?/g;
 const TAG_SPLIT = /(#[a-zA-Z0-9_-]+)/g;
 // a name a hashtag can spell — what the server counts as a tag
 const TAG_NAME_RE = /^[a-zA-Z0-9_-]{1,40}$/;
@@ -570,19 +653,19 @@ const QUOTE_SPLIT = /(\[quote(?:="([^"]*)")?\]([\s\S]*?)\[\/quote\])/g;
 const MD_SPLIT = /(\*\*[^*]+\*\*|`[^`\n]+`|\*[^*\n]+\*)/g;
 
 const appendTextWithMentions = (parent, text) => {
-  text.split(MENTION_SPLIT).forEach((part) => {
-    if (!part) {
-      return;
-    }
-    const m = part.match(/^@([a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)$/);
-    if (m) {
-      const a = makeLink(`/u/${m[1].toLowerCase()}`, "shoutbox__mention");
-      a.textContent = part;
-      parent.appendChild(a);
-    } else {
-      appendTextWithTag(parent, part);
-    }
-  });
+  let at = 0;
+  for (const m of text.matchAll(MENTION_SPLIT)) {
+    const name = m[0].slice(m[1].length);
+    appendTextWithTag(parent, text.slice(at, m.index + m[1].length));
+    const a = makeLink(
+      `/u/${name.slice(1).toLowerCase()}`,
+      "shoutbox__mention"
+    );
+    a.textContent = name;
+    parent.appendChild(a);
+    at = m.index + m[0].length;
+  }
+  appendTextWithTag(parent, text.slice(at));
 };
 
 // A #word is a link only when the server accepted it as one of the
@@ -603,25 +686,74 @@ function appendTextWithTag(parent, text) {
       a.textContent = part;
       parent.appendChild(a);
     } else {
-      appendTextWithMD(parent, part);
+      parent.appendChild(document.createTextNode(part));
     }
   });
 }
 
-// Inline markdown: bold / inline code / italic.
-function appendTextWithMD(parent, text) {
-  text.split(MD_SPLIT).forEach((part) => {
+// An address in the text is a link, as on every short feed — and it is one
+// whole: nothing inside it is an emoji, a mention or a #tag (the chain below
+// runs on the text BETWEEN addresses). One that leaves this site opens in its
+// own tab and is not vouched for; one inside it goes through the router like
+// any other internal link.
+const URL_SPLIT = /((?:https?:\/\/|www\.)[^\s<>"'`]+)/gi;
+// the sentence's punctuation rides along at the end of a pasted address
+const URL_TAIL_RE = /[.,!?;:、。，！？；：…]+$/;
+const URL_PAIRS = [
+  [")", "("],
+  ["]", "["],
+  ["）", "（"],
+];
+
+const splitUrl = (raw) => {
+  const cut = URL_TAIL_RE.exec(raw);
+  let url = cut ? raw.slice(0, cut.index) : raw;
+  let tail = cut ? cut[0] : "";
+  // a closing bracket the address never opened belongs to the sentence
+  for (const [close, open] of URL_PAIRS) {
+    while (
+      url.endsWith(close) &&
+      url.split(close).length > url.split(open).length
+    ) {
+      url = url.slice(0, -1);
+      tail = close + tail;
+    }
+  }
+  return { url, tail };
+};
+
+const isOwnAddress = (href) => {
+  try {
+    return (
+      new URL(href, window.location.origin).origin === window.location.origin
+    );
+  } catch {
+    return false;
+  }
+};
+
+function appendTextWithLinks(parent, text) {
+  text.split(URL_SPLIT).forEach((part) => {
     if (!part) {
       return;
     }
-    if (/^\*\*[^*]+\*\*$/.test(part)) {
-      parent.appendChild(el("strong", null, part.slice(2, -2)));
-    } else if (/^`[^`\n]+`$/.test(part)) {
-      parent.appendChild(el("code", "shoutbox__code", part.slice(1, -1)));
-    } else if (/^\*[^*\n]+\*$/.test(part)) {
-      parent.appendChild(el("em", null, part.slice(1, -1)));
-    } else {
-      parent.appendChild(document.createTextNode(part));
+    if (!/^(?:https?:\/\/|www\.)/i.test(part)) {
+      appendTextWithEmoji(parent, part);
+      return;
+    }
+    const { url, tail } = splitUrl(part);
+    const a = makeLink(
+      /^www\./i.test(url) ? `https://${url}` : url,
+      "shoutbox__link"
+    );
+    if (!isOwnAddress(a.href)) {
+      a.target = "_blank";
+      a.rel = "noopener nofollow ugc";
+    }
+    a.textContent = url;
+    parent.appendChild(a);
+    if (tail) {
+      parent.appendChild(document.createTextNode(tail));
     }
   });
 }
@@ -815,12 +947,17 @@ function buildMediaBlock(items) {
       applyShape();
       applyAlbumShape();
     });
-    // keyboard-reachable: the image is the lightbox's button
+    // keyboard-reachable: the image is the lightbox's button. Its name says
+    // what pressing does and where in the album it is; the alt text is the
+    // upload's file name, which tells a screen reader nothing
     im.setAttribute("role", "button");
     im.tabIndex = 0;
-    if (!im.alt) {
-      im.setAttribute("aria-label", i18n("shoutbox.open_image"));
-    }
+    im.setAttribute(
+      "aria-label",
+      items.length > 1
+        ? i18n("shoutbox.open_image_at", { n: i + 1, total: items.length })
+        : i18n("shoutbox.open_image")
+    );
     im.addEventListener("click", () => open(i));
     im.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -1056,7 +1193,9 @@ function renderLines(parent, text, media = null) {
   flushList();
 }
 
-// Inline markdown: bold / italic / inline code, then the existing chain.
+// Inline markdown: bold / italic / inline code. The rest of the line splits
+// into addresses and plain text (appendTextWithLinks), and the plain parts go
+// on through emoji, mentions and #tags.
 function renderInline(parent, text) {
   text.split(MD_SPLIT).forEach((part) => {
     if (!part) {
@@ -1069,7 +1208,7 @@ function renderInline(parent, text) {
     } else if (/^\*[^*\n]+\*$/.test(part)) {
       parent.appendChild(el("em", null, part.slice(1, -1)));
     } else {
-      appendTextWithEmoji(parent, part);
+      appendTextWithLinks(parent, part);
     }
   });
 }
@@ -1141,8 +1280,11 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
     mount.appendChild(head);
   }
 
-  // list — core's spinner until the feed lands
+  // list — core's spinner until the feed lands. A feed of articles to
+  // assistive tech (each card is marked as one in buildRow)
   const list = el("ul", "shoutbox__list");
+  list.setAttribute("role", "feed");
+  list.setAttribute("aria-label", i18n("shoutbox.title"));
   list.appendChild(messageRow());
   widget.els.list = list;
 
@@ -1190,6 +1332,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
       const animate = m.id > cutoff;
       widget.els.list.appendChild(buildRow(widget, m, { animate }));
     }
+    watchViews(widget.els.list);
     // replies count toward lastSeenId too, or every poll would refetch them
     lastSeenId = Math.max(lastSeenId, maxId());
     showEmptyStateIfNeeded(widget);
@@ -1212,6 +1355,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
       buildRow(widget, m, { animate }),
       widget.els.list.firstChild
     );
+    watchViews(widget.els.list);
     renderSide(widget);
     applySearchFilter(widget);
     if (isNew || forceScroll) {
@@ -1231,6 +1375,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag } = {}) {
       return;
     }
     old.replaceWith(buildRow(widget, m, {}));
+    watchViews(widget.els.list);
     applySearchFilter(widget);
   };
 
@@ -1411,6 +1556,10 @@ const el = (tag, cls, text) => {
 function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   const li = el(tag, "shoutbox__item jt-card");
   li.dataset.id = m.id;
+  if (tag === "li") {
+    // the feed's list is a feed to assistive tech: its cards are the articles
+    li.setAttribute("role", "article");
+  }
   if (m.pinned) {
     li.classList.add("shoutbox__item--pinned");
   }
@@ -1421,14 +1570,19 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   // X-style anatomy: the avatar is its own left column and the name row +
   // content align beside it; the stats strip stays full-width below.
   const main = el("div", "shoutbox__card-main");
-  if (m.user?.avatar_template) {
+  // An author who is gone (the account was deleted before the board removed
+  // its moments with it): a silhouette stands in for the picture — the
+  // column must hold, or the card folds into it — and the name row below
+  // says so, with nothing to link to
+  const gone = !m.user?.username;
+  if (gone || !m.user.avatar_template) {
+    main.appendChild(goneAvatar("shoutbox__author-avatar"));
+  } else {
     const av = el("img", "shoutbox__author-avatar");
     av.src = avatarSrc(m, 48);
     av.alt = "";
     av.loading = "lazy";
-    if (m.user?.username) {
-      av.setAttribute("data-user-card", m.user.username);
-    }
+    av.setAttribute("data-user-card", m.user.username);
     main.appendChild(av);
   }
   const col = el("div", "shoutbox__card-main-col");
@@ -1436,19 +1590,25 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   // meta: dual name, pinned flag + row menu right
   const meta = el("div", "jt-card__meta");
   const author = el("span", "shoutbox__author");
-  const name = makeLink(userHref(m), "shoutbox__name");
-  name.textContent = esc(m.user?.name || m.user?.username);
+  const name = gone
+    ? el("span", "shoutbox__name")
+    : makeLink(userHref(m), "shoutbox__name");
+  name.textContent = gone
+    ? i18n("shoutbox.deleted_user")
+    : esc(m.user.name || m.user.username);
   author.appendChild(name);
-  const handle = makeLink(userHref(m), "shoutbox__handle");
-  handle.textContent = `@${esc(m.user?.username)}`;
-  author.appendChild(handle);
+  if (!gone) {
+    const handle = makeLink(userHref(m), "shoutbox__handle");
+    handle.textContent = `@${esc(m.user.username)}`;
+    author.appendChild(handle);
+  }
   meta.appendChild(author);
   const flags = el("span", "jt-card__flags");
   if (m.pinned) {
-    const pill = el("span", "jt-pill");
-    pill.innerHTML = iconHTML("thumbtack");
-    pill.appendChild(document.createTextNode(i18n("shoutbox.pinned_label")));
-    flags.appendChild(pill);
+    flags.appendChild(flagPill("thumbtack", "shoutbox.pinned_label"));
+  }
+  if (m.edited) {
+    flags.appendChild(editedPill(m));
   }
   const menuBtn = el("button", "jt-card__peek btn btn-flat no-text");
   menuBtn.type = "button";
@@ -1460,7 +1620,7 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   menuBtn.addEventListener("click", (event) => {
     event.stopPropagation();
     openRowMenu(m, menuBtn, {
-      permalink: `${window.location.origin}/shoutbox#m-${m.id}`,
+      permalink: `${window.location.origin}/shoutbox/m/${m.id}`,
     });
   });
   flags.appendChild(menuBtn);
@@ -1524,9 +1684,11 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
       `/shoutbox/m/${m.id}`,
       "shoutbox__stat-btn jt-card__stat --activity shoutbox__permalink"
     );
-    const time = el("span", "relative-date");
-    // data-time (epoch ms) is what Discourse's 60s updateRelativeAge pass
-    // re-reads — without it the refresher renders "Invalid date"
+    // a <time> element, so assistive tech gets the moment itself. data-time
+    // (epoch ms) is what Discourse's 60s updateRelativeAge pass re-reads —
+    // without it the refresher renders "Invalid date"
+    const time = el("time", "relative-date");
+    time.dateTime = date.toISOString();
     time.dataset.time = date.getTime();
     time.textContent = relativeAge(date, { format: "tiny" });
     time.title = date.toLocaleString();
@@ -1552,6 +1714,41 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   }
 
   return li;
+}
+
+// A flag pill (Pinned, Edited): the theme's pill with an icon and its word.
+// The word sits in a span of its own — phones keep the icon alone
+// (stylesheet) — and is the pill's name to assistive tech either way.
+function flagPill(icon, labelKey, className = "") {
+  const pill = el("span", `jt-pill ${className}`.trim());
+  pill.innerHTML = iconHTML(icon);
+  pill.appendChild(el("span", "shoutbox__pill-label", i18n(labelKey)));
+  pill.setAttribute("role", "img");
+  pill.setAttribute("aria-label", i18n(labelKey));
+  return pill;
+}
+
+// "Edited" on a moment that was changed after it was posted, the time of the
+// change on hover. It sits by the Pinned flag: the stats strip's slots are
+// one fixed width each, for the columns to line up across cards
+function editedPill(m) {
+  const pill = flagPill("pencil", "shoutbox.edited_label", "shoutbox__edited");
+  const date = new Date(m.edited_at);
+  pill.title = isNaN(date.getTime())
+    ? i18n("shoutbox.edited_label")
+    : i18n("shoutbox.edited_title", { date: date.toLocaleString() });
+  return pill;
+}
+
+// The avatar slot of an author who is gone: a silhouette in the picture's
+// place (the caller passes the picture's own class, so it takes that size).
+// The slot must be filled — a card without a first grid item folds into the
+// avatar's column — and it is decoration, not content
+function goneAvatar(className) {
+  const ph = el("span", `${className} shoutbox__avatar-gone`);
+  ph.setAttribute("aria-hidden", "true");
+  ph.innerHTML = iconHTML("user");
+  return ph;
 }
 
 // A message card opens its detail page from anywhere on the card. Links,
@@ -2184,13 +2381,15 @@ function openReplyModal(widget, m, opts = {}) {
   // message over the reply composer.
   const thread = el("div", "shoutbox__reply-thread");
   const rail = el("div", "shoutbox__reply-rail");
-  if (parent.user?.avatar_template) {
+  // an author who is gone: a silhouette in the picture's place
+  const gone = !parent.user?.username;
+  if (gone || !parent.user.avatar_template) {
+    rail.appendChild(goneAvatar("shoutbox__reply-avatar"));
+  } else {
     const img = el("img", "shoutbox__reply-avatar");
     img.src = parent.user.avatar_template.replace("{size}", "96");
     img.alt = "";
-    if (parent.user?.username) {
-      img.setAttribute("data-user-card", parent.user.username);
-    }
+    img.setAttribute("data-user-card", parent.user.username);
     rail.appendChild(img);
   }
   rail.appendChild(el("span", "shoutbox__reply-line"));
@@ -2199,18 +2398,28 @@ function openReplyModal(widget, m, opts = {}) {
   const main = el("div", "shoutbox__reply-main");
   const card = el("div", "shoutbox__reply-card");
   const who = el("div", "shoutbox__reply-who");
-  const name = makeLink(userHref(parent), "shoutbox__reply-name");
-  name.textContent = parent.user?.name || parent.user?.username || "?";
+  const name = gone
+    ? el("span", "shoutbox__reply-name", i18n("shoutbox.deleted_user"))
+    : makeLink(userHref(parent), "shoutbox__reply-name");
+  if (!gone) {
+    name.textContent = parent.user.name || parent.user.username;
+  }
   who.appendChild(name);
-  who.appendChild(
-    el("span", "shoutbox__reply-handle", `@${parent.user?.username || "?"}`)
-  );
+  if (!gone) {
+    who.appendChild(
+      el("span", "shoutbox__reply-handle", `@${parent.user.username}`)
+    );
+  }
   const date = new Date(parent.created_at);
   if (!isNaN(date.getTime())) {
-    const time = el("span", "shoutbox__reply-time");
+    const time = el("time", "shoutbox__reply-time");
+    time.dateTime = date.toISOString();
     time.textContent = relativeAge(date, { format: "tiny" });
     time.title = date.toLocaleString();
     who.appendChild(time);
+  }
+  if (parent.edited) {
+    who.appendChild(editedPill(parent));
   }
   card.appendChild(who);
 
@@ -2218,10 +2427,15 @@ function openReplyModal(widget, m, opts = {}) {
   renderRichText(content, parent.message || "", parent.media, parent.tags);
   card.appendChild(content);
 
-  const replyingTo = i18n("shoutbox.replying_to", {
-    username: parent.user?.username || "?",
-  });
-  card.appendChild(el("div", "shoutbox__replying-to", replyingTo));
+  if (!gone) {
+    card.appendChild(
+      el(
+        "div",
+        "shoutbox__replying-to",
+        i18n("shoutbox.replying_to", { username: parent.user.username })
+      )
+    );
+  }
   main.appendChild(card);
 
   // reply composer: my avatar sits directly in front of the input (X), the
@@ -2257,11 +2471,17 @@ function openReplyModal(widget, m, opts = {}) {
         !pending.some((p) => p.status === "done");
     }
   };
+  // a reply started and set aside is kept — here, and on the moment's page
+  const draftSurface = `reply:${m.id}`;
+  const keepDraft = () =>
+    queueDraft(draftSurface, () => ({ text: ta.value, pending }));
   // redraws also follow an upload finishing or failing — re-check the button
   const renderPreviews = () => {
     renderPendingAttachments(attWrap, pending, update);
     update();
+    keepDraft();
   };
+  restoreDraft(draftSurface, ta, pending, renderPreviews);
 
   const bar = el("div", "shoutbox__reply-bar");
   // popovers anchor to the dialog: anchored to the composer they would sit
@@ -2290,11 +2510,19 @@ function openReplyModal(widget, m, opts = {}) {
 
   // Esc, a tap on the dimmer and the corner × close; focus moves in, stays
   // in, and comes back to the comment button that opened the dialog
-  const layer = openLayer(overlay, { label: replyingTo, initialFocus: ta });
+  const layer = openLayer(overlay, {
+    label: gone
+      ? i18n("shoutbox.reply_placeholder")
+      : i18n("shoutbox.replying_to", { username: parent.user.username }),
+    initialFocus: ta,
+  });
   closeBtn.addEventListener("click", () => layer.close());
 
   makeAutoGrow(ta);
-  ta.addEventListener("input", update);
+  ta.addEventListener("input", () => {
+    update();
+    keepDraft();
+  });
 
   const send = () => {
     const text = (ta.value.trim() + attachmentMarkdown(pending)).trim();
@@ -2308,6 +2536,7 @@ function openReplyModal(widget, m, opts = {}) {
       data: { message: text, reply_to_id: m.id },
     })
       .then((payload) => {
+        clearDraft(draftSurface);
         layer.close();
         // Discourse pattern: the creator's own client applies the new reply
         // from the POST response immediately; the MessageBus echo finds the
@@ -2552,13 +2781,102 @@ function makeAutoGrow(ta) {
   return grow;
 }
 
+// ── drafts ───────────────────────────────────────────────────────────────────
+// Unsent text and finished pictures survive leaving the page. A draft is
+// kept under the viewer's name and the surface it belongs to — the composer,
+// or a reply to one moment, which the reply dialog and the detail page
+// share — put back when that surface is built again, and forgotten once the
+// moment is posted or the text emptied. A courtesy, never a requirement:
+// storage that refuses costs a draft, nothing more.
+
+const DRAFT_PREFIX = "shoutbox-draft:v1:";
+const DRAFT_SAVE_DELAY = 400;
+const draftTimers = new Map(); // surface → the save waiting to run
+const draftKey = (surface) =>
+  `${DRAFT_PREFIX}${viewer?.username || "anon"}:${surface}`;
+
+function readDraft(surface) {
+  try {
+    const draft = JSON.parse(localStorage.getItem(draftKey(surface)));
+    return typeof draft?.text === "string" ? draft : null;
+  } catch {
+    return null;
+  }
+}
+
+// `read` is asked when the save runs, not when it was queued: text that was
+// typed and then posted inside the delay is no draft
+function queueDraft(surface, read) {
+  clearTimeout(draftTimers.get(surface));
+  draftTimers.set(
+    surface,
+    setTimeout(() => {
+      draftTimers.delete(surface);
+      const { text, pending } = read();
+      const uploads = (pending || [])
+        .filter((p) => p.status === "done" && p.short_url)
+        .map((p) => ({ name: p.name, short_url: p.short_url }));
+      try {
+        if (text.trim() || uploads.length) {
+          localStorage.setItem(
+            draftKey(surface),
+            JSON.stringify({ text, uploads })
+          );
+        } else {
+          localStorage.removeItem(draftKey(surface));
+        }
+      } catch {
+        // full or refused: the draft is lost, the posting is not
+      }
+    }, DRAFT_SAVE_DELAY)
+  );
+}
+
+function clearDraft(surface) {
+  clearTimeout(draftTimers.get(surface));
+  draftTimers.delete(surface);
+  try {
+    localStorage.removeItem(draftKey(surface));
+  } catch {
+    // nothing to forget
+  }
+}
+
+// The draft of a surface, back in its input and its pending pictures.
+// Returns whether there was one. A composer that is rebuilt around a pending
+// list which already holds the draft's pictures (the feed's survives a
+// rebuild) does not get them twice.
+function restoreDraft(surface, ta, pending, onChanged) {
+  const draft = readDraft(surface);
+  if (!draft) {
+    return false;
+  }
+  // the limit may have come down since it was typed
+  ta.value = ta.maxLength > 0 ? draft.text.slice(0, ta.maxLength) : draft.text;
+  (draft.uploads || []).forEach((u) => {
+    if (pending.some((p) => p.short_url === u.short_url)) {
+      return;
+    }
+    pending.push({
+      name: u.name,
+      short_url: u.short_url,
+      meta: "",
+      status: "done",
+    });
+  });
+  onChanged?.();
+  return true;
+}
+
 // The full composer toolbar — image / emoji / bold / italic / heading / list
 // / tag — shared by every compose surface. Each button is a core .btn icon
 // button, so the theme styles its hover, focus ring and press. Uploads land
 // in `pending` (the caller renders previews via renderPendingAttachments);
 // `onUpload` fires whenever that list changes. Popovers anchor to `host`
 // (position: relative).
+const MAX_IMAGES = 4; // the server enforces the same number
 function buildComposerToolbar(ta, host, { pending, onUpload }) {
+  host.classList.add("shoutbox__dropzone");
   const icons = el("div", "shoutbox__reply-icons");
 
   const toolButton = (icon, labelKey, onClick) => {
@@ -2572,7 +2890,9 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
     return button;
   };
 
-  // image upload — Discourse's own Upload pipeline, 4 per message
+  // image upload — Discourse's own Upload pipeline, MAX_IMAGES per message.
+  // The pictures arrive three ways, through this one path: picked with the
+  // button, pasted into the text, dropped on the composer.
   const fileInput = el("input", "shoutbox__file-input");
   fileInput.type = "file";
   fileInput.accept = "image/*";
@@ -2585,15 +2905,17 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
     fileInput.click()
   );
 
-  fileInput.addEventListener("change", () => {
-    const files = [...(fileInput.files || [])];
-    fileInput.value = "";
+  const uploadImages = (list) => {
+    const files = [...(list || [])].filter((file) =>
+      /^image\//.test(file.type)
+    );
     if (files.length === 0 || imageBtn.disabled) {
       return;
     }
     imageBtn.disabled = true;
     imageBtn.classList.add("is-busy");
-    const room = 4 - pending.filter((p) => p.status !== "failed").length;
+    const room =
+      MAX_IMAGES - pending.filter((p) => p.status !== "failed").length;
     const batch = files.slice(0, Math.max(0, room));
     if (batch.length === 0) {
       imageBtn.disabled = false;
@@ -2603,14 +2925,14 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
     let settled = 0;
     batch.forEach((file) => {
       const item = {
-        name: file.name,
+        name: file.name || "image",
         meta: `${(file.type.split("/")[1] || "image").toUpperCase()} \u00b7 ${fmtBytes(file.size)}`,
         status: "uploading",
       };
       pending.push(item);
       onUpload?.();
       const fd = new FormData();
-      fd.append("file", file, file.name);
+      fd.append("file", file, file.name || "image.png");
       ajax("/shoutbox/uploads.json", {
         type: "POST",
         data: fd,
@@ -2633,6 +2955,46 @@ function buildComposerToolbar(ta, host, { pending, onUpload }) {
           onUpload?.();
         });
     });
+  };
+
+  fileInput.addEventListener("change", () => {
+    const files = [...(fileInput.files || [])];
+    fileInput.value = "";
+    uploadImages(files);
+  });
+
+  // A picture pasted into the text uploads as if it had been picked — a
+  // screenshot need not be saved first. Text on the same clipboard is what
+  // the visitor meant to paste: then the pictures are left alone.
+  ta.addEventListener("paste", (event) => {
+    const files = [...(event.clipboardData?.files || [])];
+    const text = event.clipboardData?.getData("text/plain") || "";
+    if (files.length > 0 && !text.trim()) {
+      event.preventDefault();
+      uploadImages(files);
+    }
+  });
+
+  // Files dragged over the composer highlight it; dropped, they upload
+  host.addEventListener("dragover", (event) => {
+    if ([...(event.dataTransfer?.types || [])].includes("Files")) {
+      event.preventDefault();
+      host.classList.add("is-dragover");
+    }
+  });
+  host.addEventListener("dragleave", (event) => {
+    if (!host.contains(event.relatedTarget)) {
+      host.classList.remove("is-dragover");
+    }
+  });
+  host.addEventListener("drop", (event) => {
+    host.classList.remove("is-dragover");
+    const files = [...(event.dataTransfer?.files || [])];
+    if (files.length === 0) {
+      return;
+    }
+    event.preventDefault();
+    uploadImages(files);
   });
 
   // emoji popover — the shared map, inserted at the cursor as :code: — a
@@ -3535,11 +3897,22 @@ function renderFoot(widget) {
   const updateCount = () => {
     send.disabled = !canSend(ta.value, widget.els.pending);
   };
+  // what was typed here survives leaving the page (drafts). The composer is
+  // rebuilt whenever the viewer's capabilities change, and the text with it —
+  // so the draft is put back on every build, not only the first
+  const keepDraft = () =>
+    queueDraft("feed", () => ({
+      text: ta.value,
+      pending: widget.els.pending,
+    }));
 
   bar.appendChild(
     buildComposerToolbar(ta, col, {
       pending: widget.els.pending,
-      onUpload: () => renderAttachments(widget, updateCount),
+      onUpload: () => {
+        renderAttachments(widget, updateCount);
+        keepDraft();
+      },
     })
   );
   bar.appendChild(actions);
@@ -3547,6 +3920,9 @@ function renderFoot(widget) {
   col.appendChild(bar);
   row.appendChild(col);
   foot.appendChild(row);
+  restoreDraft("feed", ta, widget.els.pending, () =>
+    renderAttachments(widget, updateCount)
+  );
 
   const mentionPop = widget.mountEl.querySelector(".shoutbox__mention-pop");
   let mentionSeq = 0;
@@ -3627,6 +4003,7 @@ function renderFoot(widget) {
   ta.addEventListener("input", () => {
     updateCount();
     refreshMentions();
+    keepDraft();
   });
   ta.addEventListener("click", closeMention);
   ta.addEventListener("blur", () => setTimeout(closeMention, 150));
@@ -3688,6 +4065,8 @@ function submit(widget) {
     .then((payload) => {
       ta.value = "";
       ta.dispatchEvent(new Event("input"));
+      // posted: the draft it came from is forgotten
+      clearDraft("feed");
       // emptied in place — the toolbar holds this array
       pending.length = 0;
       renderAttachments(widget, () => {
@@ -3732,6 +4111,55 @@ function buildPopovers() {
 // row, then the conversation. Standalone from the feed widgets — data comes
 // from the show endpoint — but registered in the shared widget set, so live
 // events reach it.
+
+// The route's model and the page's own mount both need the conversation, one
+// right after the other: within this window the second ask is answered from
+// the first, so opening a moment costs one request, not two.
+const DETAIL_REUSE_MS = 5000;
+const detailFetches = new Map(); // moment id → { at, promise }
+
+export function fetchShoutboxDetail(id) {
+  id = Number(id);
+  const now = Date.now();
+  const kept = detailFetches.get(id);
+  if (kept && now - kept.at < DETAIL_REUSE_MS) {
+    return kept.promise;
+  }
+  // past its window an answer is of no use — it is not held either
+  for (const [key, entry] of detailFetches) {
+    if (now - entry.at >= DETAIL_REUSE_MS) {
+      detailFetches.delete(key);
+    }
+  }
+  const entry = {
+    at: now,
+    promise: ajax(`/shoutbox/messages/${id}.json`),
+  };
+  // a failed ask is not kept: the next one asks again
+  entry.promise.catch(() => {
+    if (detailFetches.get(id) === entry) {
+      detailFetches.delete(id);
+    }
+  });
+  detailFetches.set(id, entry);
+  return entry.promise;
+}
+
+// The page title of a moment: its own words as plain text. A quote it carries
+// and its pictures are not what it says, so they are left out; line markers
+// (quote, list, heading) and the inline markup (bold, italics, code) are
+// reduced to their text; whitespace folds; the rest is cut at TITLE_MAX.
+const TITLE_MAX = 60;
+export function shoutboxTitle(message) {
+  const plain = String(message?.message || "")
+    .replace(/\[quote[^\]]*\][\s\S]*?\[\/quote\]/gi, "")
+    .replace(IMAGE_MD_RE_G, "")
+    .replace(/^\s*(?:>|[-*+]|\d+[.)]|#{1,6})\s+/gm, "")
+    .replace(/(\*\*|`|\*)([^*\n`]+)\1/g, "$2")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain.length > TITLE_MAX ? `${plain.slice(0, TITLE_MAX - 1)}…` : plain;
+}
 
 export function mountShoutboxDetail(rootEl, { id }) {
   const state = { destroyed: false };
@@ -3828,6 +4256,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
   const update = () => {
     publish.disabled = !canSend(ta.value, pending);
   };
+  // a comment started here, or in the reply dialog, is kept for this moment
+  // (drafts) — the two surfaces share the one draft
+  const draftSurface = `reply:${id}`;
+  const keepDraft = () =>
+    queueDraft(draftSurface, () => ({ text: ta.value, pending }));
 
   const bar = el("div", "shoutbox__reply-bar");
   bar.appendChild(
@@ -3837,6 +4270,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       onUpload: () => {
         renderPendingAttachments(attWrap, pending, update);
         update();
+        keepDraft();
       },
     })
   );
@@ -3853,6 +4287,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
   compose.appendChild(cAvatar);
   compose.appendChild(col);
   wrap.appendChild(compose);
+  restoreDraft(draftSurface, ta, pending, () => {
+    renderPendingAttachments(attWrap, pending, update);
+    update();
+  });
 
   // replies render below the compose row
   const listEl = el("div", "shoutbox__detail-list");
@@ -3904,7 +4342,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
     return li;
   };
 
-  ta.addEventListener("input", update);
+  ta.addEventListener("input", () => {
+    update();
+    keepDraft();
+  });
 
   publish.addEventListener("click", () => {
     // attachments join the comment as image markdown lines
@@ -3919,6 +4360,8 @@ export function mountShoutboxDetail(rootEl, { id }) {
     })
       .then((payload) => {
         ta.value = "";
+        // posted: the draft it came from is forgotten
+        clearDraft(draftSurface);
         // emptied in place — the toolbar holds this array
         pending.length = 0;
         renderPendingAttachments(attWrap, pending, update);
@@ -3977,24 +4420,36 @@ export function mountShoutboxDetail(rootEl, { id }) {
     parent.replaceChildren();
 
     const grid = el("div", "shoutbox__card-main");
-    if (m.user?.avatar_template) {
+    // an author who is gone: a silhouette in the picture's place, and below a
+    // name instead of a blank, with nothing to link to
+    const gone = !m.user?.username;
+    if (gone || !m.user.avatar_template) {
+      grid.appendChild(goneAvatar("shoutbox-detail__avatar"));
+    } else {
       const img = el("img", "shoutbox-detail__avatar");
       img.src = m.user.avatar_template.replace("{size}", "96");
       img.alt = "";
       img.loading = "lazy";
-      if (m.user?.username) {
-        img.setAttribute("data-user-card", m.user.username);
-      }
+      img.setAttribute("data-user-card", m.user.username);
       grid.appendChild(img);
     }
     const cardCol = el("div", "shoutbox__card-main-col");
     const who = el("div", "shoutbox-detail__who");
-    const name = makeLink(userHref(m), "shoutbox-detail__name");
-    name.textContent = m.user?.name || m.user?.username || "?";
+    const name = gone
+      ? el("span", "shoutbox-detail__name", i18n("shoutbox.deleted_user"))
+      : makeLink(userHref(m), "shoutbox-detail__name");
+    if (!gone) {
+      name.textContent = m.user.name || m.user.username;
+    }
     who.appendChild(name);
-    who.appendChild(
-      el("span", "shoutbox-detail__handle", `@${m.user?.username || "?"}`)
-    );
+    if (!gone) {
+      who.appendChild(
+        el("span", "shoutbox-detail__handle", `@${m.user.username}`)
+      );
+    }
+    if (m.edited) {
+      who.appendChild(editedPill(m));
+    }
 
     // top-right menu: edit / delete / pin / copy link
     const menuBtn = el("button", "jt-card__peek btn btn-flat no-text");
@@ -4088,9 +4543,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
     const date = new Date(m.created_at);
     if (!isNaN(date.getTime())) {
       const activity = el("span", "shoutbox-detail__stat --activity");
-      const time = el("span", "relative-date");
+      // a <time> element, so assistive tech gets the moment itself.
       // data-time (epoch ms) is what Discourse's 60s updateRelativeAge pass
       // re-reads — without it the refresher renders "Invalid date"
+      const time = el("time", "relative-date");
+      time.dateTime = date.toISOString();
       time.dataset.time = date.getTime();
       time.textContent = relativeAge(date, { format: "tiny" });
       time.title = date.toLocaleString();
@@ -4098,6 +4555,10 @@ export function mountShoutboxDetail(rootEl, { id }) {
       stats.appendChild(activity);
     }
     parent.appendChild(stats);
+
+    // the moment on screen counts as seen, like a card in the feed
+    parent.dataset.id = m.id;
+    watchViews(parent);
   };
 
   // buildRow (used for reply cards) expects the feed widget API — the detail
@@ -4161,6 +4622,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
           return;
         }
         children.prepend(card(0));
+        watchViews(listEl);
         return;
       }
       // a reply to a comment: the registry learns it FIRST (newest at the
@@ -4189,6 +4651,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
         branch?.classList.contains("shoutbox__replies-branch")
       ) {
         branch.prepend(card(nestLevel(branch) + 1));
+        watchViews(listEl);
       } else {
         expandedBranches.delete(m.reply_to_id);
         if (own) {
@@ -4220,6 +4683,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       if (old) {
         // rebuilt where it stood: same level, so the same "Replying to" line
         old.replaceWith(detailRow(m, Number(old.dataset.depth) || 0));
+        watchViews(listEl);
       }
     },
     // a deleted message: drop the row, its toggle and its visible branch
@@ -4333,6 +4797,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
     fillBranch(commentId, branch, nestLevel(toggle) + 1);
     toggle.after(branch);
     toggleLabels.get(commentId)?.();
+    watchViews(listEl);
   };
 
   // one toggle row under a comment card: collapsed = "Show replies (N)",
@@ -4512,10 +4977,11 @@ export function mountShoutboxDetail(rootEl, { id }) {
       }
     }
     listEl.appendChild(children);
+    watchViews(listEl);
   };
 
   const fullRefresh = () => {
-    ajax(`/shoutbox/messages/${id}.json`)
+    fetchShoutboxDetail(id)
       .then((payload) => {
         if (state.destroyed) {
           return;

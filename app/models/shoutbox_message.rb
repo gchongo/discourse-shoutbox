@@ -15,8 +15,18 @@ class ShoutboxMessage < ActiveRecord::Base
   validates :user_id, presence: true
   validates :message, presence: true
   validate :message_length_within_limit
+  validate :images_within_limit
   validates :color,
             format: { with: /\A#[0-9a-fA-F]{3,8}\z/, allow_nil: true, allow_blank: true }
+
+  # The pictures one message may hold — the composer's own limit, enforced
+  # here too: a request can carry anything
+  MAX_IMAGES = 4
+
+  # What every list loads with its messages, so no row costs queries of its
+  # own while it is serialized: its author, and the author of the moment it
+  # answers
+  LOAD_WITH = [:user, { reply_to: :user }]
 
   # Newest first; the controller reverses for display.
   scope :recent, -> { order(id: :desc) }
@@ -57,7 +67,7 @@ class ShoutboxMessage < ActiveRecord::Base
         .sort_by { |heat, id| [-heat, -id] }
         .first(limit)
         .map { |_heat, id| id }
-    ranked = where(id: ids).index_by(&:id)
+    ranked = where(id: ids).includes(LOAD_WITH).index_by(&:id)
     ids.filter_map { |id| ranked[id] }
   end
 
@@ -79,14 +89,29 @@ class ShoutboxMessage < ActiveRecord::Base
 
   TAG_RE = /#([a-zA-Z0-9_\-]{1,40})/
 
+  # An address in the text — its #words and @names are nobody's
+  URL_RE = %r{(?:https?://|www\.)\S+}i
+
   UPLOAD_SHORT_URL_RE = %r{upload://[a-zA-Z0-9]+(?:\.[a-zA-Z0-9]+)?}
 
   # ![alt](upload://… / https://…) image markdown — doesn't count toward the
   # visible-text length limit
   IMAGE_MD_RE = /!\[[^\]\n]*\]\([^)\s]+(?:\s[^)]*)?\)/
 
+  # [quote="@name"]…[/quote] — a reply quoting another moment
+  QUOTE_BLOCK_RE = %r{\[quote[^\]]*\].*?\[/quote\]}m
+
+  # The #words of a text that are tags — outside its links: an address may
+  # hold a # of its own ("https://…/#section")
   def self.extract_tags(text)
-    text.to_s.scan(TAG_RE).flatten.map(&:downcase).uniq.first(10)
+    text
+      .to_s
+      .gsub(URL_RE, "")
+      .scan(TAG_RE)
+      .flatten
+      .map(&:downcase)
+      .uniq
+      .first(10)
   end
 
   # Which of a text's #words are tags, as the site sees it. A name the site
@@ -141,18 +166,99 @@ class ShoutboxMessage < ActiveRecord::Base
     self.tags = self.class.resolve_tags(self.class.extract_tags(message), guardian)
   end
 
+  # The @names a text mentions — outside its links: an address may hold an @
+  # of its own, and "me@example.com" names nobody.
+  MENTION_RE = /(?<![\w.])@([a-zA-Z0-9_](?:[a-zA-Z0-9_.-]*[a-zA-Z0-9_])?)/
+
+  def self.mentions_in(text)
+    text.to_s.gsub(URL_RE, "").scan(MENTION_RE).flatten.map(&:downcase).uniq
+  end
+
   # Every message id in the tree rooted at root_id — replies nest, and the
   # parent's dependent: :delete_all hard-deletes children without running
   # their destroy callbacks, so callers purge references for whole subtrees
   # up front instead of relying on per-row hooks.
   def self.subtree_ids(root_id)
-    ids = [root_id]
-    frontier = [root_id]
+    subtree_ids_for([root_id])
+  end
+
+  # The same for any set of roots
+  def self.subtree_ids_for(root_ids)
+    ids = root_ids.dup
+    frontier = root_ids
     until frontier.empty?
       frontier = ShoutboxMessage.where(reply_to_id: frontier).where.not(id: ids).pluck(:id)
       ids.concat(frontier)
     end
     ids
+  end
+
+  # Removes whole threads: each root with every reply under it. Nothing is
+  # left behind — not a reply's own replies, not the likes, not the upload
+  # references (so core's upload cleanup can reclaim the files), not the
+  # notifications that led to a removed moment. A parent just outside a
+  # removed tree gets its reply count read again. Every removed moment is
+  # announced as "deleted", so the boards that show it drop it. Returns the
+  # removed ids.
+  def self.remove_threads!(roots)
+    roots = Array(roots).map(&:to_i).uniq
+    roots.select! { |id| exists?(id: id) }
+    return [] if roots.empty?
+
+    ids = subtree_ids_for(roots)
+    doomed = where(id: ids).to_a
+    outside_parents =
+      doomed.map(&:reply_to_id).compact.uniq - ids
+
+    UploadReference.where(target_type: name, target_id: ids).delete_all
+    ShoutboxLike.where(shoutbox_message_id: ids).delete_all
+    where(id: ids).delete_all
+
+    # a reply removed from under a moment that stays: its count is read again
+    outside_parents.each do |parent_id|
+      count = where(reply_to_id: parent_id).count
+      where(id: parent_id).update_all(replies_count: count)
+    end
+
+    # a notification names its moment by its page (DiscourseShoutbox.notify!)
+    urls = ids.map { |id| "%\"url\":\"/shoutbox/m/#{id}\"%" }
+    Notification
+      .where(notification_type: DiscourseShoutbox::NOTIFICATION_TYPES.values)
+      .where("data LIKE ANY(ARRAY[?])", urls)
+      .delete_all
+
+    doomed.each do |m|
+      MessageBus.publish(
+        DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
+        { type: "deleted", id: m.id, reply_to_id: m.reply_to_id },
+      )
+    end
+    ids
+  end
+
+  # A deleted user's moments go with them, whole threads included. (An
+  # anonymized user keeps theirs — that keeps the same user row.)
+  def self.remove_user_content!(user_id)
+    where(user_id: user_id)
+      .order(:id)
+      .pluck(:id)
+      .each { |id| remove_threads!(id) }
+  end
+
+  # Keeps the board bounded when the site asks for it
+  # (shoutbox_max_stored): past that many top-level moments the oldest ones
+  # that are not pinned go, each with its whole thread. 0 keeps everything.
+  # Pinned moments are never removed, so the board may hold more than the
+  # number.
+  def self.trim_overflow!
+    max = SiteSetting.shoutbox_max_stored
+    return if max <= 0
+
+    excess = where(reply_to_id: nil).count - max
+    return if excess <= 0
+
+    oldest = where(reply_to_id: nil, pinned: false).order(:id).limit(excess).pluck(:id)
+    remove_threads!(oldest)
   end
 
   private
@@ -170,10 +276,21 @@ class ShoutboxMessage < ActiveRecord::Base
     UploadReference.ensure_exist!(upload_ids: upload_ids, target: self)
   end
 
+  # Nothing of this moment's tree outlives a destroy of it. The upload
+  # references of every message under it go, and so do the replies nested
+  # deeper than its own children, with their likes: delete_all skips the
+  # destroy callbacks that would have done it per row, and the association
+  # below only takes the first level — after this has run.
   def purge_upload_references
+    ids = self.class.subtree_ids(id)
     UploadReference
-      .where(target_type: self.class.name, target_id: self.class.subtree_ids(id))
+      .where(target_type: self.class.name, target_id: ids)
       .delete_all
+    others = ids - [id]
+    return if others.empty?
+
+    ShoutboxLike.where(shoutbox_message_id: others).delete_all
+    self.class.where(id: others).delete_all
   end
 
   def message_length_within_limit
@@ -183,21 +300,12 @@ class ShoutboxMessage < ActiveRecord::Base
     end
   end
 
-  # Keeps the table bounded: removes everything below the newest N messages.
-  # delete_all skips destroy callbacks, so the doomed rows' upload
-  # references are purged here first — otherwise they'd linger and protect
-  # uploads nobody can see anymore.
-  def self.trim_overflow!
-    max = SiteSetting.shoutbox_max_stored
-    return if max <= 0
+  def images_within_limit
+    # only the message's own pictures: a reply may quote a moment, and the
+    # pictures inside the quote belong to that moment
+    own = message.to_s.gsub(QUOTE_BLOCK_RE, "")
+    return if own.scan(IMAGE_MD_RE).length <= MAX_IMAGES
 
-    cutoff_id = ShoutboxMessage.order(id: :desc).limit(1).offset(max - 1).pick(:id)
-    return unless cutoff_id
-
-    doomed_ids = ShoutboxMessage.where("id < ?", cutoff_id).pluck(:id)
-    return if doomed_ids.empty?
-
-    UploadReference.where(target_type: name, target_id: doomed_ids).delete_all
-    ShoutboxMessage.where(id: doomed_ids).delete_all
+    errors.add(:message, I18n.t("shoutbox.too_many_images", count: MAX_IMAGES))
   end
 end
