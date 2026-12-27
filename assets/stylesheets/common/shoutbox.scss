@@ -391,6 +391,12 @@
   // the tabs stay in view under the site header as the list scrolls: an
   // opaque bar, so the cards pass under it. --header-offset is what core
   // writes at run time for its own sticky header.
+  //
+  // X's header (watchTabScroll toggles is-hidden): scrolling on down the
+  // page slides the bar up out of the way, scrolling back up slides it in.
+  // It slides under the site header, which is glass — a bar left there
+  // would show through it blurred — so it fades as it goes and is not
+  // there at all once it has arrived.
   .shoutbox__tabs {
     position: sticky;
     top: var(--header-offset, 3.75rem);
@@ -400,6 +406,22 @@
     margin: 0 0 var(--space-3);
     background: var(--shoutbox-surface);
     border-bottom: 1px solid var(--shoutbox-border);
+
+    // visibility takes the same duration, not a delay: for as long as the
+    // bar slides it is "visible", "hidden" only once it has arrived — and
+    // "visible" again the moment the slide back begins. (A delay written
+    // with --shoutbox-motion would be no rule at all: the variable carries
+    // an easing as well, which does not fit a delay.)
+    transition:
+      transform var(--shoutbox-motion),
+      opacity var(--shoutbox-motion),
+      visibility var(--shoutbox-motion);
+
+    &.is-hidden {
+      transform: translateY(-100%);
+      opacity: 0;
+      visibility: hidden;
+    }
   }
 
   .shoutbox__tab {

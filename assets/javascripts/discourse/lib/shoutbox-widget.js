@@ -1557,6 +1557,8 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
       )
     );
     widget.els.tabs = tabs;
+    // X's header: gone while the page scrolls on down, back on the way up
+    widget.stopTabScroll = watchTabScroll(widget);
   }
   // head (panel only — the page itself has no title bar; the sidebar's
   // About card names the board there)
@@ -1769,6 +1771,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
     if (widget.moreOnScroll) {
       window.removeEventListener("scroll", widget.moreOnScroll);
     }
+    widget.stopTabScroll?.();
     // a reply dialog or lightbox opened from this widget's rows goes with it
     closeLayers();
     if (openMenuState && rootEl.contains(openMenuState.menu)) {
@@ -3934,6 +3937,58 @@ function buildTab(labelKey, href, active) {
     tab.setAttribute("aria-current", "page");
   }
   return tab;
+}
+
+// How far the page has to move, one way, before the tabs take it as a
+// direction: a finger settling or a scroll bounce moves a few pixels both
+// ways and must not flip them
+const TAB_SCROLL_SLACK = 6;
+
+// X's rule for its header, for the narrow screens' tabs (the stylesheet
+// shows them only there, and slides them up and away while they carry
+// `is-hidden`): scrolling on down the page takes them out of the way, any
+// way back up brings them back. Only once they are stuck under the site
+// header — at the top of the page they still scroll with it, shown. The
+// page is the window's scroll. Returns the way to stop watching.
+function watchTabScroll(widget) {
+  const tabs = widget.els.tabs;
+  // where the page was when the movement being measured began
+  let anchor = window.scrollY;
+  // how far it has moved since, both ways netted out
+  let run = 0;
+
+  // the tabs are the board's first row: once that row has reached the
+  // sticky line they are pinned under the site header
+  const stuck = () => {
+    const line = parseFloat(getComputedStyle(tabs).top) || 0;
+    return tabs.parentElement.getBoundingClientRect().top <= line + 1;
+  };
+
+  widget.tabsOnScroll = () => {
+    // the wider layouts have no tabs on screen — nothing to decide
+    if (!tabs.getClientRects().length) {
+      return;
+    }
+    const y = window.scrollY;
+    run += y - anchor;
+    anchor = y;
+    if (Math.abs(run) < TAB_SCROLL_SLACK) {
+      return;
+    }
+    const goingDown = run > 0;
+    run = 0;
+    const hide = goingDown && stuck();
+    if (widget.tabsHidden !== hide) {
+      widget.tabsHidden = hide;
+      tabs.classList.toggle("is-hidden", hide);
+    }
+  };
+  window.addEventListener("scroll", widget.tabsOnScroll, { passive: true });
+
+  return () => {
+    window.removeEventListener("scroll", widget.tabsOnScroll);
+    widget.tabsOnScroll = null;
+  };
 }
 
 // Above a search's results: how many moments the board has for the words,
