@@ -102,7 +102,6 @@ en:
       tabs_label: "Moments views"
       tab_latest: "Latest"
       tab_popular: "Popular"
-      tagrow_all: "All"
       search_results:
         one: "{{count}} result for “{{term}}”"
         other: "{{count}} results for “{{term}}”"

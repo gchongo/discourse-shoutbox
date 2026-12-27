@@ -103,9 +103,9 @@ let siteTagInfo = null;
 // The tags of the message on the render stack (renderRichText): a #word is
 // a link only when the server accepted it as one of them
 let renderTags = new Set();
-// The search box's words — the sidebar's box on wide screens, the header's
-// on narrow ones; one search for both. While set, the list shows what the
-// server finds for them, over the whole board.
+// The search box's words — the sidebar's box (wide screens; the narrow ones
+// have none). While set, the list shows what the server finds for them, over
+// the whole board.
 let searchQuery = "";
 let searchTimer = null;
 let searchTotal = 0;
@@ -458,7 +458,17 @@ function loadMessages(afterId = 0) {
           painted.raw === feedPayloadString(payload) &&
           painted.ids.size === messages.size
         ) {
-          // exactly the feed already on screen
+          // exactly the feed already on screen: the rows stay. What they do
+          // not carry is brought up to date — the paint from the cache knew
+          // nothing of whether an older page follows, and the list's end
+          // asks for that page
+          moreAvailable = payload.more === true;
+          pageCursor = payload.before ?? null;
+          widgets.forEach((w) => {
+            w.pageState = "more";
+            updateSentinel(w);
+          });
+          widgets.forEach(maybeLoadMore);
           handlePermalink();
           return;
         }
@@ -1531,51 +1541,8 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
 
   // ── narrow screens (< 64rem; the stylesheet shows these only there — on
   // wider ones the sidebar holds the search, the tags and the Popular card)
-  // X's own header: the board's name and the search button, the Latest /
-  // Popular tabs, and under the composer a row of the board's tags ──
+  // X's own header: the Latest / Popular tabs ──
   if (variant === "page") {
-    const topbar = el("div", "shoutbox__topbar");
-    topbar.appendChild(
-      el("span", "shoutbox__topbar-title", i18n("shoutbox.title"))
-    );
-    const searchBtn = el(
-      "button",
-      "btn btn-flat no-text shoutbox__topbar-search"
-    );
-    searchBtn.type = "button";
-    searchBtn.title = i18n("shoutbox.side_search");
-    searchBtn.setAttribute("aria-label", i18n("shoutbox.side_search"));
-    searchBtn.setAttribute("aria-expanded", "false");
-    searchBtn.innerHTML = searchIconHTML();
-    topbar.appendChild(searchBtn);
-    widget.els.topbar = topbar;
-
-    // opens under the title bar: the search box, and the way back out of it
-    const topSearch = el("div", "shoutbox__topsearch");
-    topSearch.hidden = true;
-    topSearch.appendChild(buildSearchBox(widget));
-    const closeBtn = el(
-      "button",
-      "btn btn-flat no-text shoutbox__topsearch-close"
-    );
-    closeBtn.type = "button";
-    closeBtn.title = i18n("shoutbox.close");
-    closeBtn.setAttribute("aria-label", i18n("shoutbox.close"));
-    closeBtn.innerHTML = iconHTML("xmark");
-    closeBtn.addEventListener("click", () => setSearch(""));
-    topSearch.appendChild(closeBtn);
-    widget.els.topSearch = topSearch;
-    const toggleSearch = (open) => {
-      topSearch.hidden = !open;
-      searchBtn.setAttribute("aria-expanded", String(open));
-      if (open) {
-        topSearch.querySelector("input")?.focus();
-      }
-    };
-    searchBtn.addEventListener("click", () => toggleSearch(topSearch.hidden));
-    // a search that ends closes the box with it (widget.syncSearch)
-    widget.closeTopSearch = () => toggleSearch(false);
-
     const tabs = el("nav", "shoutbox__tabs");
     tabs.setAttribute("aria-label", i18n("shoutbox.tabs_label"));
     tabs.appendChild(
@@ -1589,10 +1556,6 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
       )
     );
     widget.els.tabs = tabs;
-
-    widget.els.tagRow = el("nav", "shoutbox__tagrow");
-    widget.els.tagRow.setAttribute("aria-label", i18n("shoutbox.side_tags"));
-    widget.els.tagRow.hidden = true;
   }
   // head (panel only — the page itself has no title bar; the sidebar's
   // About card names the board there)
@@ -1639,17 +1602,13 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
     // X-style timeline: composer on top, feed below. The zero-height popovers
     // wrap sits right after the composer so the emoji/mention popovers anchor
     // just underneath it. A tag view's card is the timeline's first block.
-    // The narrow screens' header and tabs sit above the composer, their tag
-    // row under it.
-    mount.appendChild(widget.els.topbar);
-    mount.appendChild(widget.els.topSearch);
+    // The narrow screens' tabs sit above the composer.
     mount.appendChild(widget.els.tabs);
     mount.appendChild(foot);
     mount.appendChild(popovers);
     if (widget.els.tagView) {
       mount.appendChild(widget.els.tagView);
     }
-    mount.appendChild(widget.els.tagRow);
     mount.appendChild(list);
   } else {
     mount.appendChild(list);
@@ -1690,7 +1649,6 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
     renderFoot(widget);
     renderSide(widget);
     scrollToTop(widget);
-    fillTagRow(widget);
     widget.pageState = "more";
     updateSentinel(widget);
     maybeLoadMore(widget);
@@ -1773,16 +1731,13 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
     }
   };
 
-  // Every search box of the page shows the search's words (setSearch)
+  // The search box shows the search's words (setSearch)
   widget.syncSearch = () => {
     widget.els.searchInputs?.forEach((input) => {
       if (input.value !== searchQuery) {
         input.value = searchQuery;
       }
     });
-    if (!searchQuery) {
-      widget.closeTopSearch?.();
-    }
   };
 
   widget.removeRow = (id) => {
@@ -3941,12 +3896,11 @@ function jumpToMessage(widget, id) {
   row.classList.add("shoutbox__item--new");
 }
 
-// ── search, tabs, tag row, the list's end (the page variant) ─────────────────
+// ── search, tabs, the list's end (the page variant) ──────────────────────────
 
-// The search box, as both of its surfaces use it (the sidebar's card on wide
-// screens, the header under the title bar on narrow ones): the theme's field
-// pill and one input. Every box shows the same words (widget.syncSearch);
-// Escape leaves the search.
+// The search box (the sidebar's card): the theme's field pill and one
+// input. The box shows the search's words (widget.syncSearch); Escape leaves
+// the search.
 function buildSearchBox(widget) {
   const box = el("div", "shoutbox-side__search");
   const icon = el("span", "shoutbox-side__search-icon");
@@ -3979,44 +3933,6 @@ function buildTab(labelKey, href, active) {
     tab.setAttribute("aria-current", "page");
   }
   return tab;
-}
-
-// The narrow screens' tag row: every tag of the board as a pill, "All"
-// ahead of it — another way to the tag views the sidebar's Tags card and
-// the #tags in the text lead to
-function fillTagRow(widget) {
-  const row = widget.els.tagRow;
-  if (!row || widget.destroyed) {
-    return;
-  }
-  loadTagList().then((tags) => {
-    if (widget.destroyed) {
-      return;
-    }
-    row.replaceChildren();
-    const pill = (label, href, active) => {
-      const a = makeLink(href, "shoutbox__tagpill");
-      a.textContent = label;
-      if (active) {
-        a.classList.add("is-active");
-        a.setAttribute("aria-current", "page");
-      }
-      return a;
-    };
-    row.appendChild(
-      pill(i18n("shoutbox.tagrow_all"), "/shoutbox", isPlainFeed())
-    );
-    tags.forEach(({ name }) =>
-      row.appendChild(
-        pill(
-          `#${name}`,
-          `/shoutbox?tag=${encodeURIComponent(name)}`,
-          viewKind === "feed" && tagFilter === name
-        )
-      )
-    );
-    row.hidden = tags.length === 0;
-  });
 }
 
 // Above a search's results: how many moments the board has for the words,
