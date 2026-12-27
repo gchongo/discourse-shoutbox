@@ -25,7 +25,8 @@
   <article class="shoutbox-share">
     <header class="shoutbox-share__head">
       <%- if @message.user -%>
-        <img class="shoutbox-share__avatar" src="<%= UrlHelper.absolute(@message.user.avatar_template.gsub("{size}", "96")) %>" alt="" width="48" height="48">
+        <%# ::UrlHelper is Discourse's, as in core's own views: a bare UrlHelper here is Rails' module of the same name %>
+        <img class="shoutbox-share__avatar" src="<%= ::UrlHelper.absolute(@message.user.avatar_template.gsub("{size}", "96")) %>" alt="" width="48" height="48">
         <a class="shoutbox-share__author" href="<%= Discourse.base_url %>/u/<%= @message.user.username %>"><%= @message.user.name.presence || @message.user.username %></a>
       <%- else -%>
         <span class="shoutbox-share__author"><%= I18n.t("shoutbox.deleted_user") %></span>
@@ -43,7 +44,7 @@
     </div>
     <%- @media.each_value do |picture| -%>
       <% next if picture[:url].blank? -%>
-      <img class="shoutbox-share__picture" src="<%= UrlHelper.absolute(picture[:url]) %>" alt="" loading="lazy">
+      <img class="shoutbox-share__picture" src="<%= ::UrlHelper.absolute(picture[:url]) %>" alt="" loading="lazy">
     <%- end -%>
     <footer class="shoutbox-share__foot">
       <span><%= I18n.t("shoutbox.share.replies", count: @message.replies_count.to_i) %></span>
