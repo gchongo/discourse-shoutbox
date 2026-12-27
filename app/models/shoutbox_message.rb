@@ -73,6 +73,42 @@ class ShoutboxMessage < ActiveRecord::Base
     [window.filter_map { |id| ranked[id] }, offset + limit < ids.size]
   end
 
+  # ── views ────────────────────────────────────────────────────────────────────
+  # How a moment's view count grows — by Discourse's own rule for topic views
+  # (TopicViewItem.add), so the board and the forum count alike. The viewer
+  # is the signed-in user — the address is not kept — else the address, and
+  # counts once per moment until topic_view_duration_hours have passed (the
+  # setting that governs topic views too) and again on another day. Which
+  # moments were seen is the client's word (widget.js, watchViews: a moment
+  # reports its card once it is on screen).
+  #
+  # Returns the ids that counted.
+  def self.add_views(ids, ip, user_id = nil, at = nil)
+    # only once per day per moment per (user || ip)
+    at ||= Time.zone.today
+
+    fresh = ids.select do |id|
+      redis_key = +"shoutbox-view:#{id}:#{at}"
+      if user_id
+        redis_key << ":user-#{user_id}"
+      else
+        redis_key << ":ip-#{ip}"
+      end
+
+      # the first ask within the window is the only one that gets through
+      next false unless Discourse.redis.setnx(redis_key, "1")
+
+      Discourse.redis.expire(
+        redis_key,
+        SiteSetting.topic_view_duration_hours.hours,
+      )
+      true
+    end
+
+    where(id: fresh).update_all("views = views + 1") if fresh.any?
+    fresh
+  end
+
   # #tags live in the message text itself (memos-style) and are the site's
   # tags: the column holds the names the site accepts for it (.resolve_tags)
   # and powers the tag filter and the tags side card. The controller fills it

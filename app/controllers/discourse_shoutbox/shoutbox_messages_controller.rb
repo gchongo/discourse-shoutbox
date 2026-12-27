@@ -345,10 +345,11 @@ module DiscourseShoutbox
       render json: success_json.merge(pinned: message.pinned)
     end
 
-    # Fire-and-forget impression counter: the client posts the ids of the
-    # messages that came into view — a screenful per request, or one id.
-    # Visitors may count when the board is open to them, but only so often
-    # from one address: the number is a courtesy, not a bill.
+    # The client posts the ids of the messages whose cards came on screen —
+    # a screenful per request, or one id. Visitors may count when the board
+    # is open to them, but only so often from one address: the number is a
+    # courtesy, not a bill. Whether an id counts is Discourse's rule for
+    # topic views (ShoutboxMessage.add_views).
     def view
       if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
         raise Discourse::InvalidAccess
@@ -368,15 +369,10 @@ module DiscourseShoutbox
           .first(100)
       return render json: success_json if ids.empty?
 
-      # one viewer counts once per message for a while, whoever sends the
-      # request again: the viewer is the signed-in user, else the address
-      viewer_key = current_user&.id || request.remote_ip
-      fresh = ids.select do |id|
-        Discourse.redis.set("shoutbox-view:#{viewer_key}:#{id}", 1, ex: 10.minutes, nx: true)
-      end
+      fresh =
+        ShoutboxMessage.add_views(ids, request.remote_ip, current_user&.id)
       return render json: success_json if fresh.empty?
 
-      ShoutboxMessage.where(id: fresh).update_all("views = views + 1")
       # the one-id form answers with the new count, as it always did
       views = ShoutboxMessage.where(id: ids.first).pick(:views)
       render json: success_json.merge(views: views)

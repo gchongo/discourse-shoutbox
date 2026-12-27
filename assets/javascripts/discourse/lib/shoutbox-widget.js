@@ -181,9 +181,13 @@ function listRows() {
 }
 
 // ── view counts ──────────────────────────────────────────────────────────────
-// A moment counts as seen once its card is on screen. The server is told in
-// batches, a few seconds apart, and each moment once per page load (the
-// server keeps its own once-per-viewer rule as well).
+// A moment counts as seen once its card is on screen — any part of it, and
+// not before: the observer has no margin under the viewport, so a card still
+// below the fold has not been seen. The server is told in batches, a few
+// seconds apart, and each moment once per page load. Whether a report counts
+// is settled there, by Discourse's rule for topic views
+// (ShoutboxMessage.add_views: once per viewer per
+// topic_view_duration_hours, and per day).
 const VIEWS_FLUSH_MS = 4000;
 const viewsSeen = new Set();
 const viewsQueued = new Set();
@@ -223,17 +227,14 @@ function watchViews(scope) {
   if (typeof IntersectionObserver === "undefined" || !scope) {
     return;
   }
-  viewsObserver ||= new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          viewsObserver.unobserve(entry.target);
-          noteView(rowIds.get(entry.target));
-        }
-      });
-    },
-    { rootMargin: "0px 0px 200px 0px" }
-  );
+  viewsObserver ||= new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      if (entry.isIntersecting) {
+        viewsObserver.unobserve(entry.target);
+        noteView(rowIds.get(entry.target));
+      }
+    });
+  });
   const watch = (row) => {
     const id = Number(row.dataset.id);
     if (!id || viewsSeen.has(id) || rowIds.has(row)) {
