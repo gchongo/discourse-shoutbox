@@ -82,7 +82,7 @@ en:
       detail_empty: "No comments yet"
       repost: "Quote"
       views: "{{n}} views"
-      share: "Copy link"
+      share: "Share…"
       side_search: "Search moments"
       side_popular: "Popular"
       side_popular_loading: "Loading…"

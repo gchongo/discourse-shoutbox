@@ -2265,6 +2265,42 @@ function copyMessageLink(url) {
   }
 }
 
+// ── the system share sheet ───────────────────────────────────────────────────
+// The system's own share sheet (the Web Share API), wherever the browser has
+// one: phones and tablets, and the desktop browsers that hand a share to the
+// system as well. Core asks the operating system and otherwise falls back to
+// a share modal bound to a topic; a moment is no topic, so the board asks the
+// browser itself — and falls back to "Copy link".
+const hasShareSheet = () => typeof navigator.share === "function";
+
+// The sheet's title: the moment's own words, one line, the first 60
+// characters — the page's own title (ShoutboxMessage#page_title). What is
+// quoted in the moment is somebody else's words, so it is not the title.
+function shareTitle(m) {
+  const own = (m.message || "").replace(
+    /\[quote(?:="[^"]*")?\][\s\S]*?\[\/quote\]/g,
+    ""
+  );
+  return plainExcerpt(own).slice(0, 60) || i18n("shoutbox.title");
+}
+
+// A sheet the visitor dismisses asks for nothing. A share that fails any
+// other way (a policy that forbids it, a target that errors) still leaves the
+// link in the clipboard, where "Copy link" would have put it.
+function shareMoment(m, permalink) {
+  const data = { title: shareTitle(m), url: permalink };
+  const handle = m.user?.username;
+  if (handle) {
+    data.text = `@${handle}`;
+  }
+  return navigator.share(data).catch((err) => {
+    if (err?.name === "AbortError") {
+      return;
+    }
+    copyMessageLink(permalink);
+  });
+}
+
 // The items of a message's menu. The feed and the detail page share it; a
 // surface that needs its own follow-up (the detail page re-renders its
 // message in place instead of relying on the live events) passes hooks.
@@ -2287,6 +2323,13 @@ function rowMenuItems(m, { permalink, onEdit, onDelete, onPin } = {}) {
     items.push({
       label: i18n(m.pinned ? "shoutbox.unpin" : "shoutbox.pin"),
       onPick: () => (onPin ? onPin() : togglePin(m)),
+    });
+  }
+  // the system's share sheet where there is one; the link itself everywhere
+  if (hasShareSheet()) {
+    items.push({
+      label: i18n("shoutbox.share"),
+      onPick: () => shareMoment(m, permalink),
     });
   }
   items.push({
@@ -3848,10 +3891,10 @@ function renderSide(widget) {
   side.replaceChildren(...cards);
 }
 
-// One-line plain-text excerpt for the sidebar "Popular" rows. Images drop
-// out of the text (a photo-only message shows the "[photo]" label instead).
-function excerptFor(m) {
-  return (m.message || "")
+// A moment's words as one line of plain text: the marks drop out, and so do
+// the images (a photo-only message shows the "[photo]" label instead).
+function plainExcerpt(text) {
+  return (text || "")
     .replace(/!\[[^\]\n]*\]\([^)\s]+[^)]*\)/g, "")
     .replace(/^#{1,3}\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
@@ -3859,8 +3902,12 @@ function excerptFor(m) {
     .replace(/`([^`\n]+)`/g, "$1")
     .replace(/^[-*]\s+/gm, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
+    .trim();
+}
+
+// One-line plain-text excerpt for the sidebar "Popular" rows.
+function excerptFor(m) {
+  return plainExcerpt(m.message).slice(0, 80);
 }
 
 // Render excerpt text into a node, turning :emoji: shortcodes into tiny
@@ -5004,7 +5051,7 @@ export function mountShoutboxDetail(rootEl, { id }) {
       who.appendChild(editedPill(m));
     }
 
-    // top-right menu: edit / delete / pin / copy link
+    // top-right menu: edit / delete / pin / share / copy link
     const menuBtn = el("button", "jt-card__peek btn btn-flat no-text");
     menuBtn.type = "button";
     menuBtn.title = i18n("shoutbox.menu");
