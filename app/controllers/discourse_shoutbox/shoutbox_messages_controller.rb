@@ -53,6 +53,15 @@ module DiscourseShoutbox
         @media = upload_media([@message])[@message.id] || {}
       end
       render "discourse_shoutbox/shoutbox_messages/page"
+    rescue ActionView::MissingTemplate, ActionView::Template::Error => e
+      # the page must never be the reason the board cannot be reached: a
+      # browser got the bare shell before the page existed, and gets it again
+      # whenever the page's template cannot be drawn (said in the logs)
+      Discourse.warn_exception(
+        e,
+        message: "shoutbox moment page: fell back to the app shell",
+      )
+      render "default/empty" unless performed?
     end
 
     # The ranking — top-level moments by heat, best first: likes and replies

@@ -127,6 +127,11 @@ after_initialize do
     app/controllers/discourse_shoutbox/shoutbox_messages_controller
   ].each { |path| require_relative path }
 
+  # The plugin's own templates — a moment's page (shoutbox_messages#page) —
+  # join the search path here: nothing puts a plugin's app/views on it by
+  # itself, and the page would answer 500 (MissingTemplate).
+  ::ActionController::Base.prepend_view_path File.expand_path("../app/views", __FILE__)
+
   # Plain scoped routes instead of a mounted Rails engine — mounting engines
   # from a plugin's after_initialize breaks (the "Invalid route name, already
   # in use" error; the same pattern jtechtools uses for its sub-features).
