@@ -109,6 +109,40 @@ class ShoutboxMessage < ActiveRecord::Base
     fresh
   end
 
+  # ── the moment's own page (/shoutbox/m/:id for a crawler, a link preview) ───
+  # How long the page's title and description run. The title is what the
+  # client gives the browser tab too (shoutboxTitle in widget.js), cut the
+  # same way.
+  TITLE_MAX = 60
+  DESCRIPTION_MAX = 200
+
+  # The moment's words, line by line, as the board shows them: without the
+  # quoted moment and without the pictures' markdown (the page shows the
+  # pictures themselves).
+  def body_text
+    message.to_s.gsub(QUOTE_BLOCK_RE, "").gsub(IMAGE_MD_RE, "").strip
+  end
+
+  # The words alone — list, quote and heading marks and emphasis dropped —
+  # for everything that reads the moment as one line of text.
+  def plain_text
+    body_text
+      .gsub(/^\s*(?:>|[-*+]|\d+[.)]|\#{1,6})\s+/, "")
+      .gsub(/(\*\*|`|\*)([^*\n`]+)\1/, '\2')
+      .gsub(/\s+/, " ")
+      .strip
+  end
+
+  def page_title
+    plain = plain_text
+    plain.length > TITLE_MAX ? "#{plain[0, TITLE_MAX - 1]}…" : plain
+  end
+
+  def page_description
+    plain = plain_text
+    plain.length > DESCRIPTION_MAX ? "#{plain[0, DESCRIPTION_MAX - 1]}…" : plain
+  end
+
   # #tags live in the message text itself (memos-style) and are the site's
   # tags: the column holds the names the site accepts for it (.resolve_tags)
   # and powers the tag filter and the tags side card. The controller fills it

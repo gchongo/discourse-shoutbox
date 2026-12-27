@@ -1,0 +1,54 @@
+<%# A moment's own page, /shoutbox/m/:id. One template, two readers. %>
+<%# A browser is handed the app shell, which the page's script fills in; the %>
+<%# head is all of the moment a link preview sees, so it carries the title, %>
+<%# a description and the preview tags — for the preview robots whose user %>
+<%# agent core takes for a browser too. A crawler (use_crawler_layout?) also %>
+<%# gets the moment itself below, in core's crawler layout. %>
+<%- if @page_visible -%>
+  <%- content_for :title, "#{@title} - #{SiteSetting.title}" -%>
+  <%- image = @media.values.first -%>
+  <%- content_for :head do -%>
+    <%= raw crawlable_meta_data(
+          title: @title,
+          description: @description_meta,
+          url: @canonical_url,
+          image: image&.dig(:url),
+          image_width: image&.dig(:width),
+          image_height: image&.dig(:height),
+          published_time: @message.created_at.iso8601,
+          tags: @message.tags,
+          like_count: @message.like_count,
+        ) %>
+  <%- end -%>
+<%- end -%>
+<%- if @page_visible && use_crawler_layout? -%>
+  <article class="shoutbox-share">
+    <header class="shoutbox-share__head">
+      <%- if @message.user -%>
+        <img class="shoutbox-share__avatar" src="<%= UrlHelper.absolute(@message.user.avatar_template.gsub("{size}", "96")) %>" alt="" width="48" height="48">
+        <a class="shoutbox-share__author" href="<%= Discourse.base_url %>/u/<%= @message.user.username %>"><%= @message.user.name.presence || @message.user.username %></a>
+      <%- else -%>
+        <span class="shoutbox-share__author"><%= I18n.t("shoutbox.deleted_user") %></span>
+      <%- end -%>
+      <time datetime="<%= @message.created_at.iso8601 %>"><%= short_date(@message.created_at) %></time>
+    </header>
+    <%- if (parent = @message.reply_to) -%>
+      <p class="shoutbox-share__replying"><%= I18n.t("shoutbox.share.replying_to", username: parent.user&.username || I18n.t("shoutbox.deleted_user")) %></p>
+    <%- end -%>
+    <%# the words, escaped, a paragraph per blank line and a break per line %>
+    <div class="shoutbox-share__body">
+      <%- h(gsub_emoji_to_unicode(@message.body_text)).split(/\r?\n\r?\n/).each do |paragraph| -%>
+        <p><%= paragraph.gsub(/\r?\n/, "<br>").html_safe %></p>
+      <%- end -%>
+    </div>
+    <%- @media.each_value do |picture| -%>
+      <% next if picture[:url].blank? -%>
+      <img class="shoutbox-share__picture" src="<%= UrlHelper.absolute(picture[:url]) %>" alt="" loading="lazy">
+    <%- end -%>
+    <footer class="shoutbox-share__foot">
+      <span><%= I18n.t("shoutbox.share.replies", count: @message.replies_count.to_i) %></span>
+      <span><%= I18n.t("shoutbox.share.likes", count: @message.like_count.to_i) %></span>
+      <a href="<%= @canonical_url %>"><%= I18n.t("shoutbox.share.view", site_name: SiteSetting.title) %></a>
+    </footer>
+  </article>
+<%- end -%>

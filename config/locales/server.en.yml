@@ -14,6 +14,17 @@ en:
     shoutbox_new_tags_everyone: "Everyone who can post messages"
     shoutbox_new_tags_existing: "No one — only tags the site already has count"
   shoutbox:
+    title: "Moments"
     not_allowed: "You are not allowed to post messages here."
     upload_failed: "Image upload failed. Try a different file."
     too_many_images: "A message can hold at most {{count}} images."
+    deleted_user: "Deleted user"
+    share:
+      replying_to: "Replying to @{{username}}"
+      replies:
+        one: "{{count}} reply"
+        other: "{{count}} replies"
+      likes:
+        one: "{{count}} like"
+        other: "{{count}} likes"
+      view: "View on {{site_name}}"

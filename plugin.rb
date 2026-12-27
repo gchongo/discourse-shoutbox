@@ -137,8 +137,10 @@ after_initialize do
     scope "shoutbox", module: "discourse_shoutbox", as: "shoutbox" do
       get "/" => "shoutbox_messages#index"
       # full-page loads of /shoutbox/m/:id (refresh, new tab, shared link) need
-      # the Ember shell too — the client route picks the id out of the URL
-      get "/m/:id" => "shoutbox_messages#index",
+      # the Ember shell too — the client route picks the id out of the URL. The
+      # page action gives a browser that shell with the moment in its head,
+      # and a crawler the moment itself.
+      get "/m/:id" => "shoutbox_messages#page",
           constraints: { id: /\d+/ }
       get "/messages" => "shoutbox_messages#index", defaults: { format: :json }
       # the sidebar's "Popular" card and the Popular view: the hottest

@@ -6,6 +6,9 @@ module DiscourseShoutbox
 
     before_action :ensure_shoutbox_enabled
     before_action :ensure_logged_in, only: %i[create update destroy like pin upload]
+    # a moment's page is asked for as a page (no XHR header): check_xhr would
+    # turn the request into the bare shell before the action ran
+    skip_before_action :check_xhr, only: %i[page]
 
     # how many of the hottest moments the sidebar card gets to page through
     POPULAR_DISPLAYED = 20
@@ -18,6 +21,38 @@ module DiscourseShoutbox
       else
         render "default/empty"
       end
+    end
+
+    # GET /shoutbox/m/:id — a moment's own page, one template for whoever
+    # asks (page.html.erb). A browser still gets the app shell, now carrying
+    # the moment in its head: the title, a description and the tags link
+    # previews read — the preview robots whose user agent core takes for a
+    # browser too (WeChat's, for one), which would find nothing in a bare
+    # shell. A crawler (use_crawler_layout?) gets the moment itself in core's
+    # crawler layout, the way a topic does; the view is not counted (core
+    # keeps crawlers out of its topic views as well).
+    def page
+      raise Discourse::NotFound unless request.format.html?
+
+      @message =
+        ShoutboxMessage
+          .includes(ShoutboxMessage::LOAD_WITH)
+          .find_by(id: params[:id])
+      raise Discourse::NotFound unless @message
+
+      # the moment's words go to whoever may read the board: a visitor who
+      # may not gets the shell alone (the app says why), a crawler nothing
+      @page_visible = current_user.present? || SiteSetting.shoutbox_anonymous_view
+      raise Discourse::InvalidAccess if !@page_visible && use_crawler_layout?
+
+      if @page_visible
+        @title = @message.page_title.presence || I18n.t("shoutbox.title")
+        @description_meta = @message.page_description
+        @canonical_url = "#{Discourse.base_url}/shoutbox/m/#{@message.id}"
+        # short url => { url, width, height }, the board's own picture data
+        @media = upload_media([@message])[@message.id] || {}
+      end
+      render "discourse_shoutbox/shoutbox_messages/page"
     end
 
     # The ranking — top-level moments by heat, best first: likes and replies

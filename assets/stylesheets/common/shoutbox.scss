@@ -2717,6 +2717,93 @@ html.shoutbox-layer-open {
   }
 }
 
+// ── 12b. a moment's own page (what a crawler gets for /shoutbox/m/:id) ───────
+// Server-rendered HTML in core's crawler layout — no scripts, no app: the
+// moment's author, words and pictures, and the way into the board. The
+// board's tokens dress it, so it sits in the page the theme draws around it.
+.shoutbox-share {
+  max-width: 40rem;
+  margin: var(--space-6) auto;
+  padding: var(--space-5);
+  font-size: var(--shoutbox-text-body);
+  line-height: var(--shoutbox-leading);
+  color: var(--shoutbox-text);
+  background: var(--shoutbox-surface);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+
+  &__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin: 0 0 var(--space-4);
+  }
+
+  &__avatar {
+    width: 3rem;
+    height: 3rem;
+    object-fit: cover;
+    border-radius: 50%;
+  }
+
+  &__author {
+    font-weight: 700;
+    color: var(--shoutbox-text);
+    text-decoration: none;
+  }
+
+  &__head time {
+    margin-left: auto;
+    font-size: var(--shoutbox-text-sm);
+    color: var(--shoutbox-muted);
+  }
+
+  &__replying {
+    margin: 0 0 var(--space-3);
+    font-size: var(--shoutbox-text-sm);
+    color: var(--shoutbox-muted);
+  }
+
+  &__body {
+    overflow-wrap: anywhere;
+
+    // the words' paragraphs: air between them, none after the last
+    p {
+      margin: 0 0 var(--space-3);
+    }
+
+    p:last-child {
+      margin-bottom: 0;
+    }
+  }
+
+  &__picture {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: var(--space-3) 0;
+    border-radius: var(--shoutbox-radius-md);
+  }
+
+  &__foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    margin-top: var(--space-4);
+    padding-top: var(--space-3);
+    font-size: var(--shoutbox-text-sm);
+    color: var(--shoutbox-muted);
+    border-top: 1px solid var(--shoutbox-border);
+
+    a {
+      margin-left: auto;
+      color: var(--shoutbox-accent);
+      text-decoration: none;
+    }
+  }
+}
+
 // ── 13. rendered markdown ────────────────────────────────────────────────────
 .shoutbox__heading {
   margin-top: var(--space-1);
