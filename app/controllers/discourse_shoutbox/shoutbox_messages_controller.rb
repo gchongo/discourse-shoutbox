@@ -461,7 +461,11 @@ module DiscourseShoutbox
       message = ShoutboxMessage.find_by(id: params[:id])
       raise Discourse::NotFound unless message
 
-      message.update!(pinned: !message.pinned)
+      # a state flip, not a text change, so the word rules do not apply: a
+      # moment that has come to hold a blocked word since it was written (a
+      # word added to the list later) can still be pinned
+      message.pinned = !message.pinned
+      message.save!(validate: false)
       if message.user_id != current_user.id
         DiscourseShoutbox.log_staff_action(
           current_user,

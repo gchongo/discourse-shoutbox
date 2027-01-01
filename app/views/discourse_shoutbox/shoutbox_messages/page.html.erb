@@ -36,9 +36,9 @@
     <%- if (parent = @message.reply_to) -%>
       <p class="shoutbox-share__replying"><%= I18n.t("shoutbox.share.replying_to", username: parent.user&.username || I18n.t("shoutbox.deleted_user")) %></p>
     <%- end -%>
-    <%# the words, escaped, a paragraph per blank line and a break per line %>
+    <%# the words — censored words masked, as core masks them in what it shows of a post — escaped, a paragraph per blank line and a break per line %>
     <div class="shoutbox-share__body">
-      <%- h(gsub_emoji_to_unicode(@message.body_text)).split(/\r?\n\r?\n/).each do |paragraph| -%>
+      <%- h(gsub_emoji_to_unicode(WordWatcher.censor_text(@message.body_text))).split(/\r?\n\r?\n/).each do |paragraph| -%>
         <p><%= paragraph.gsub(/\r?\n/, "<br>").html_safe %></p>
       <%- end -%>
     </div>

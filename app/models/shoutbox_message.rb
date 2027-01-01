@@ -20,6 +20,15 @@ class ShoutboxMessage < ActiveRecord::Base
   validates :color,
             format: { with: /\A#[0-9a-fA-F]{3,8}\z/, allow_nil: true, allow_blank: true }
 
+  # ── the forum's word lists (Watched Words in the admin) ────────────────────
+  # They apply to a moment as to a post. A blocked word turns the message
+  # away with core's own sentence — the validator a post gets, staged
+  # authors left alone as in PostValidator. A censored word is masked
+  # wherever the moment's words are shown: on the board when it is drawn
+  # (the client's own censor rule, widget.js) and, from here, in the page's
+  # head, the share page, a notification and a push.
+  validates :message, watched_words: true, unless: -> { user&.staged? }
+
   # The pictures one message may hold — the composer's own limit, enforced
   # here too: a request can carry anything
   MAX_IMAGES = 4
@@ -135,12 +144,12 @@ class ShoutboxMessage < ActiveRecord::Base
   end
 
   def page_title
-    plain = plain_text
+    plain = WordWatcher.censor_text(plain_text)
     plain.length > TITLE_MAX ? "#{plain[0, TITLE_MAX - 1]}…" : plain
   end
 
   def page_description
-    plain = plain_text
+    plain = WordWatcher.censor_text(plain_text)
     plain.length > DESCRIPTION_MAX ? "#{plain[0, DESCRIPTION_MAX - 1]}…" : plain
   end
 

@@ -74,7 +74,8 @@ module ::DiscourseShoutbox
         notification_type: Notification.types[type],
         data: {
           display_username: acting_user.username,
-          topic_title: message.message.to_s[0, 120],
+          # the moment's words as the menu shows them: censored words masked
+          topic_title: WordWatcher.censor_text(message.message.to_s)[0, 120],
           url: "/shoutbox/m/#{message.id}",
           message_id: message.id,
         }.to_json,

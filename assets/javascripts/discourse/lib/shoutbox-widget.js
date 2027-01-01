@@ -6,11 +6,13 @@
 // Data flows through one shared store: the first mount pulls the recent list,
 // MessageBus "/shoutbox" pushes live creates/deletes/likes/edits/pins to every
 // mounted widget, and a 60s catch-up poll guards against a dropped message.
+import { censorFn } from "pretty-text/censored-words";
 import { ajax } from "discourse/lib/ajax";
 import { relativeAge } from "discourse/lib/formatter";
 import { iconHTML } from "discourse/lib/icon-library";
 import DiscourseURL from "discourse/lib/url";
 import { prefersReducedMotion } from "discourse/lib/utilities";
+import Site from "discourse/models/site";
 import { i18n } from "discourse-i18n";
 
 const container = () => window.Discourse?.__container__;
@@ -61,6 +63,18 @@ function reportError(err, fallbackKey) {
       : i18n(fallbackKey || "shoutbox.send_failed"));
   dialog()?.alert(message);
 }
+
+// The admin's Censored list, as core applies it to a topic's title
+// (lib/topic-fancy-title.js): the site preloads the regexps, and
+// pretty-text's own rule does the masking. Built once per page load; a
+// pass-through while the list is empty.
+let maskCensoredWords = null;
+const censored = (text) => {
+  if (!maskCensoredWords) {
+    maskCensoredWords = censorFn(Site.currentProp("censored_regexp"), "■");
+  }
+  return maskCensoredWords(text);
+};
 
 // smooth scrolling only when the visitor has not asked for less motion
 const scrollBehavior = () => (prefersReducedMotion() ? "auto" : "smooth");
@@ -1186,7 +1200,8 @@ function appendTextWithTag(parent, text) {
       a.textContent = part;
       parent.appendChild(a);
     } else {
-      parent.appendChild(document.createTextNode(part));
+      // the last stop of the chain: the words themselves, censored ones masked
+      parent.appendChild(document.createTextNode(censored(part)));
     }
   });
 }
@@ -1806,18 +1821,21 @@ function renderLines(parent, text, media = null) {
 
 // Inline markdown: bold / italic / inline code. The rest of the line splits
 // into addresses and plain text (appendTextWithLinks), and the plain parts go
-// on through emoji, mentions and #tags.
+// on through emoji, mentions and #tags. The marked-up words are written here
+// directly, so they are censored here too.
 function renderInline(parent, text) {
   text.split(MD_SPLIT).forEach((part) => {
     if (!part) {
       return;
     }
     if (/^\*\*[^*]+\*\*$/.test(part)) {
-      parent.appendChild(el("strong", null, part.slice(2, -2)));
+      parent.appendChild(el("strong", null, censored(part.slice(2, -2))));
     } else if (/^`[^`\n]+`$/.test(part)) {
-      parent.appendChild(el("code", "shoutbox__code", part.slice(1, -1)));
+      parent.appendChild(
+        el("code", "shoutbox__code", censored(part.slice(1, -1)))
+      );
     } else if (/^\*[^*\n]+\*$/.test(part)) {
-      parent.appendChild(el("em", null, part.slice(1, -1)));
+      parent.appendChild(el("em", null, censored(part.slice(1, -1))));
     } else {
       appendTextWithLinks(parent, part);
     }
@@ -4364,9 +4382,10 @@ function renderSide(widget) {
 }
 
 // A moment's words as one line of plain text: the marks drop out, and so do
-// the images (a photo-only message shows the "[photo]" label instead).
+// the images (a photo-only message shows the "[photo]" label instead). A
+// censored word comes out masked, as it does on the board itself.
 function plainExcerpt(text) {
-  return (text || "")
+  const plain = (text || "")
     .replace(/!\[[^\]\n]*\]\([^)\s]+[^)]*\)/g, "")
     .replace(/^#{1,3}\s+/gm, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
@@ -4375,6 +4394,7 @@ function plainExcerpt(text) {
     .replace(/^[-*]\s+/gm, "")
     .replace(/\s+/g, " ")
     .trim();
+  return censored(plain);
 }
 
 // One-line plain-text excerpt for the sidebar "Popular" rows. An address
@@ -4405,7 +4425,7 @@ function appendExcerptContent(parent, text) {
       img.loading = "lazy";
       parent.appendChild(img);
     } else {
-      parent.appendChild(document.createTextNode(part));
+      parent.appendChild(document.createTextNode(censored(part)));
     }
   }
 }
@@ -5444,7 +5464,11 @@ export function shoutboxTitle(message) {
     .replace(/(\*\*|`|\*)([^*\n`]+)\1/g, "$2")
     .replace(/\s+/g, " ")
     .trim();
-  return plain.length > TITLE_MAX ? `${plain.slice(0, TITLE_MAX - 1)}…` : plain;
+  // the page's own title (ShoutboxMessage#page_title): censored words masked
+  const masked = censored(plain);
+  return masked.length > TITLE_MAX
+    ? `${masked.slice(0, TITLE_MAX - 1)}…`
+    : masked;
 }
 
 export function mountShoutboxDetail(rootEl, { id }) {
