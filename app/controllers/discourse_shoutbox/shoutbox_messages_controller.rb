@@ -702,7 +702,10 @@ module DiscourseShoutbox
 
       address = DiscourseShoutbox::LinkPreview.address_in(message.message.to_s)
       stored = message.link_preview
-      return if address.present? && stored.is_a?(Hash) && stored["url"] == address
+      # a bare card — its site would say no more at the time (LinkPreview) —
+      # is asked for again, the way no card at all is
+      settled = stored.is_a?(Hash) && stored["url"] == address && !stored["bare"]
+      return if address.present? && settled
 
       message.update_link_preview!(nil) if stored.present?
       return if address.blank?

@@ -34,6 +34,25 @@ module DiscourseShoutbox
     YOUTUBE_COVER_HD = "https://i.ytimg.com/vi/%s/maxresdefault.jpg"
     HD_WIDTH = 640
 
+    BILIBILI_SPI = "https://api.bilibili.com/x/frontend/finger/spi"
+    BILIBILI_VIEW = "https://api.bilibili.com/x/web-interface/view?bvid=%s"
+    # Bilibili keeps a gatekeeper: a request it cannot place — a server's
+    # address with no visitor id — is answered 412 before anything is looked
+    # up. The same request with the headers its own pages send, and the
+    # visitor id those pages are handed on arrival (buvid3, from the
+    # activation endpoint finger/spi), goes through (2027-01-01: the first
+    # Bilibili link on the live site drew exactly that 412).
+    BILIBILI_HEADERS =
+      {
+        "Referer" => "https://www.bilibili.com/",
+        "Origin" => "https://www.bilibili.com",
+        "Accept" => "application/json, text/plain, */*",
+      }.freeze
+    BILIBILI_IMAGE_HEADERS = { "Referer" => "https://www.bilibili.com/" }.freeze
+    # what the API answers for a video that is deleted, or not for the public:
+    # there is nothing to show or to ask again — not a card that cannot play
+    BILIBILI_GONE_CODES = [-404, 62_002, 62_012].freeze
+
     # An address runs to the first space or bracket and keeps nothing of the
     # sentence it ends: the controller's TOPIC_LINK_* cut the topic cards'
     # addresses this way, and the widget's splitUrl cuts the same — so the
@@ -69,7 +88,8 @@ module DiscourseShoutbox
       return if address.blank?
 
       stored = message.link_preview
-      return if stored.is_a?(Hash) && stored["url"] == address
+      settled = stored.is_a?(Hash) && stored["url"] == address && !stored["bare"]
+      return if settled
 
       card = build(address, user_id: message.user_id || Discourse::SystemUser.ID)
 
@@ -131,8 +151,14 @@ module DiscourseShoutbox
       card["title"] = tidy(card["title"], MAX_TITLE)
       card["text"] = tidy(card["text"], MAX_TEXT).presence
       card["image"], card["upload_id"] =
-        picture(card["image"], user_id, card["cover_hd"])
+        picture(
+          card["image"],
+          user_id,
+          card["cover_hd"],
+          card["image_headers"] || {},
+        )
       card.delete("cover_hd")
+      card.delete("image_headers")
       card
     end
 
@@ -207,12 +233,28 @@ module DiscourseShoutbox
     end
 
     def bilibili(bvid)
-      data = get_json("https://api.bilibili.com/x/web-interface/view?bvid=#{bvid}")
-      video = data["data"] if data.is_a?(Hash) && data["code"] == 0
-      return nil unless video.is_a?(Hash) && video["title"].present?
+      video = bilibili_video(bvid)
+      return nil if video == false
 
       embed =
         "https://player.bilibili.com/player.html?isOutside=true&bvid=#{bvid}&p=1&autoplay=1&danmaku=0"
+
+      if video.blank?
+        # the gatekeeper said no all the same (it is logged). The video still
+        # plays where the card is — the player is the visitor's own request —
+        # so the card is made without a name or a cover, and marked bare to be
+        # asked for again the next time the moment is saved
+        return {
+          "kind" => "video",
+          "site" => "bilibili.com",
+          "title" => I18n.t("shoutbox.bilibili_video"),
+          "text" => bvid,
+          "image" => "",
+          "embed" => embed,
+          "bare" => true,
+        }
+      end
+
       embed += "&cid=#{video['cid']}" if video["cid"].present?
       {
         "kind" => "video",
@@ -220,8 +262,50 @@ module DiscourseShoutbox
         "title" => video["title"].to_s,
         "text" => video.dig("owner", "name").to_s,
         "image" => video["pic"].to_s.sub(/\Ahttp:/, "https:"),
+        "image_headers" => BILIBILI_IMAGE_HEADERS,
         "embed" => embed,
       }
+    end
+
+    # The video's facts from Bilibili's own API: the video; nil when the site
+    # would not say (it is logged — the card is made bare, to be asked for
+    # again); false when the site says there is no such video to show.
+    def bilibili_video(bvid)
+      data =
+        get_json(
+          format(BILIBILI_VIEW, bvid),
+          headers: BILIBILI_HEADERS,
+          cookie: bilibili_cookie,
+        )
+      if data.is_a?(Hash) && data["code"] == 0 && data["data"].is_a?(Hash)
+        video = data["data"]
+        return video if video["title"].present?
+      end
+      return false if data.is_a?(Hash) && BILIBILI_GONE_CODES.include?(data["code"])
+
+      Rails.logger.warn(
+        "[discourse-shoutbox] link preview: bilibili gave no video for #{bvid} " \
+          "(code #{data.is_a?(Hash) ? data["code"].inspect : "unknown"})",
+      )
+      nil
+    rescue StandardError => e
+      Rails.logger.warn(
+        "[discourse-shoutbox] link preview: bilibili refused #{bvid}: #{e}",
+      )
+      nil
+    end
+
+    # The visitor id Bilibili's pages are handed on arrival, as the Cookie
+    # header to send it in; nil when the activation endpoint is not reached
+    def bilibili_cookie
+      data = get_json(BILIBILI_SPI, headers: BILIBILI_HEADERS)
+      b3 = data.is_a?(Hash) ? data.dig("data", "b_3") : nil
+      b4 = data.is_a?(Hash) ? data.dig("data", "b_4") : nil
+      return nil if b3.blank?
+
+      ["buvid3=#{b3}", ("buvid4=#{b4}" if b4.present?)].compact.join("; ")
+    rescue StandardError
+      nil
     end
 
     # Any other page, read the way core reads a page it previews: the
@@ -246,16 +330,17 @@ module DiscourseShoutbox
     # The picture, fetched to this site when that works: [what the card
     # shows, the upload's id — what keeps core's clean-up from taking the
     # file for an orphan]. The HD candidate is tried first and taken only if
-    # it really is one. A domain on the no-fetch list, a download that fails
-    # or runs past the cap, a file the upload pipeline refuses: the card
-    # then shows the picture where it was.
-    def picture(src, user_id, hd_src = nil)
+    # it really is one; `headers` go with the request (a site that looks at
+    # the Referer). A domain on the no-fetch list, a download that fails or
+    # runs past the cap, a file the upload pipeline refuses: the card then
+    # shows the picture where it was.
+    def picture(src, user_id, hd_src = nil, headers = {})
       return [src, nil] if src.blank? || !SiteSetting.should_download_images?(src)
 
       [[hd_src, HD_WIDTH], [src, 0]].each do |candidate, least_width|
         next if candidate.blank?
 
-        upload = store_image(candidate, user_id)
+        upload = store_image(candidate, user_id, headers)
         next unless upload
         next if upload.width.to_i < least_width
 
@@ -264,7 +349,7 @@ module DiscourseShoutbox
       [src, nil]
     end
 
-    def store_image(src, user_id)
+    def store_image(src, user_id, headers = {})
       tmp =
         FileHelper.download(
           src,
@@ -272,6 +357,7 @@ module DiscourseShoutbox
           tmp_file_name: "shoutbox-link-preview",
           follow_redirect: true,
           read_timeout: IMAGE_TIMEOUT,
+          extra_headers: headers,
         )
       return nil unless tmp
 
@@ -293,15 +379,19 @@ module DiscourseShoutbox
     end
 
     # One small JSON reply, fetched core's way: the address is checked and
-    # the request capped before anything leaves (FileHelper.download). A
-    # failed request raises — the caller logs it with the rest.
-    def get_json(url)
+    # the request capped before anything leaves (FileHelper.download). The
+    # headers ride along (they replace core's defaults of the same name), and
+    # so does a Cookie header when `cookie` is given. A failed request raises
+    # — the caller logs it with the rest.
+    def get_json(url, headers: {}, cookie: nil)
+      extra = cookie ? headers.merge("Cookie" => cookie) : headers
       tmp =
         FileHelper.download(
           url,
           max_file_size: JSON_BYTES,
           tmp_file_name: "shoutbox-link-preview",
           read_timeout: TIMEOUT,
+          extra_headers: extra,
         )
       return nil unless tmp
 

@@ -13,6 +13,7 @@ en:
     shoutbox_new_tags_site: "The same members who can create tags on topics"
     shoutbox_new_tags_everyone: "Everyone who can post messages"
     shoutbox_new_tags_existing: "No one — only tags the site already has count"
+    shoutbox_link_previews: "Show a card for the first link in a moment: the page's or the video's title, a line about it and its picture. YouTube and Bilibili videos play where the card is."
   shoutbox:
     title: "Moments"
     not_allowed: "You are not allowed to post messages here."
@@ -20,6 +21,7 @@ en:
     too_many_images: "A message can hold at most %{count} images."
     deleted_user: "Deleted user"
     already_flagged: "You have already reported this moment; the staff have not handled that report yet."
+    bilibili_video: "Bilibili video"
     share:
       replying_to: "Replying to @%{username}"
       replies:
