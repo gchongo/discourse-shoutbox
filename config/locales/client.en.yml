@@ -129,3 +129,13 @@ en:
       more_loading: "Loading…"
       more_end: "No more moments"
       more_retry: "Couldn’t load more — tap to try again"
+      # Preferences → Notifications: the per-user switch for push notifications
+      push_notifications: "Send me a push notification when someone replies to my moments or mentions me"
+      push_notifications_description: "Arrives on the devices and browsers where you have allowed notifications for this site. Likes are not included."
+    # The popup a moment’s notification raises while the user is on the site
+    # (core’s desktop-notifications.js reads notifications.popup.<type name>).
+    # This one block takes %{…} placeholders, as core’s own popup texts do.
+    notifications:
+      popup:
+        shoutbox_reply: "%{username} replied to your moment - %{site_title}"
+        shoutbox_mention: "%{username} mentioned you in a moment - %{site_title}"

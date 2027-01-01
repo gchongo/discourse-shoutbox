@@ -28,3 +28,10 @@ en:
         one: "%{count} like"
         other: "%{count} likes"
       view: "View on %{site_name}"
+  # The title of a push about a moment (PushNotificationPusher.title reads
+  # discourse_push_notifications.popup.<type name>, with %{username},
+  # %{topic} = the moment's own words, and %{site_title})
+  discourse_push_notifications:
+    popup:
+      shoutbox_reply: "%{username} replied to your moment - %{site_title}"
+      shoutbox_mention: "%{username} mentioned you in a moment - %{site_title}"

@@ -57,23 +57,81 @@ module ::DiscourseShoutbox
     shoutbox_mention: 1103,
   }.freeze
 
+  # Which of them leave the site as a push too (a reply to your moment, a
+  # mention). A like stays a notification on the site only: likes come often,
+  # and a phone that buzzes for each one is a phone people mute.
+  PUSHED_TYPES = %i[shoutbox_reply shoutbox_mention].freeze
+
   # A notification about a moment. It names the moment by its own page, and
   # carries the id: when the moment is removed, the notifications that led
   # to it go with it (ShoutboxMessage.remove_threads!).
   def self.notify!(user, type, acting_user, message)
     return if user.nil? || acting_user.nil? || user.id == acting_user.id
-    Notification.create!(
-      user: user,
-      notification_type: Notification.types[type],
-      data: {
-        display_username: acting_user.username,
-        topic_title: message.message.to_s[0, 120],
-        url: "/shoutbox/m/#{message.id}",
-        message_id: message.id,
-      }.to_json,
-    )
+
+    notification =
+      Notification.create!(
+        user: user,
+        notification_type: Notification.types[type],
+        data: {
+          display_username: acting_user.username,
+          topic_title: message.message.to_s[0, 120],
+          url: "/shoutbox/m/#{message.id}",
+          message_id: message.id,
+        }.to_json,
+      )
+
+    push_notification(user, type, acting_user, message) if PUSHED_TYPES.include?(type)
+
+    notification
   rescue StandardError => e
     Rails.logger.warn("[discourse-shoutbox] notification failed: #{e}")
+  end
+
+  # The same news as a push, for a user who asked for it: Preferences →
+  # Notifications → Moments (user_options.shoutbox_push_notifications, off
+  # until they switch it on). Everything else is core's own rule, through its
+  # own door (PostAlerter.push_notification): do not disturb, the push filters
+  # other plugins registered, no subscription → nothing sent, and the short
+  # wait for a user who was just seen on the site.
+  def self.push_notification(user, type, acting_user, message)
+    return unless user.user_option&.shoutbox_push_notifications?
+
+    payload = {
+      notification_type: Notification.types[type],
+      # what the push and the on-site popup read (PushNotificationPusher,
+      # desktop-notifications.js): who did it, where it leads, what it says
+      username: acting_user.username,
+      post_url: "/shoutbox/m/#{message.id}",
+      topic_title: message.page_title,
+      excerpt: push_excerpt(message),
+      # a moment's pushes take each other's place on the device, the way a
+      # topic's do (PushNotificationPusher falls back to one tag per topic)
+      tag: "shoutbox-#{message.id}",
+    }
+
+    PostAlerter.push_notification(user, payload)
+
+    # the popup while the user is on the site, the way a post's notification
+    # arrives (PostAlerter#aft_save_each); the push job covers everybody else
+    if user.allow_live_notifications?
+      MessageBus.publish(
+        "/notification-alert/#{user.id}",
+        payload,
+        user_ids: [user.id],
+      )
+    end
+  end
+
+  # The push's words: the moment's own, as one plain line — what the reply
+  # says, or the moment that mentions the user (page_description: at most
+  # 200 characters, ended with an ellipsis when cut). A moment that is only
+  # pictures says so, the way core's excerpts do (ExcerptParser).
+  def self.push_excerpt(message)
+    text = message.page_description
+    return text if text.present?
+    return nil unless message.message.to_s.match?(ShoutboxMessage::IMAGE_MD_RE)
+
+    "[#{I18n.t("excerpt_image")}]"
   end
 
   # A staff action on somebody else's moment, in the staff action log. Core
@@ -109,6 +167,15 @@ after_initialize do
   # notification type ids (client renderers: initializers/shoutbox.js)
   ::DiscourseShoutbox::NOTIFICATION_TYPES.each do |type, id|
     Notification.types[type] = id
+  end
+
+  # The per-user switch for push notifications about moments
+  # (user_options.shoutbox_push_notifications): listed here, the preferences
+  # form saves it like any core option; on the serializer, the form shows
+  # the stored value (the chat plugin's chat_enabled is the model)
+  UserUpdater::OPTION_ATTR.push(:shoutbox_push_notifications)
+  add_to_serializer(:user_option, :shoutbox_push_notifications) do
+    object.shoutbox_push_notifications
   end
 
   add_to_class(:guardian, :can_post_shoutbox?) do
