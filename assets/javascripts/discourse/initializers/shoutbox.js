@@ -135,6 +135,15 @@ export default apiInitializer((api) => {
   registerShoutboxNotification("shoutbox_like", "far-heart");
   registerShoutboxNotification("shoutbox_mention", "far-comment");
 
+  // Preferences → Notifications saves only the fields on its own list
+  // (User.save takes field names), so the Moments switch has to be on it:
+  // unlisted, it ticks, "saves", and comes back unset on the next load —
+  // what the first deploy did. The solved plugin's notify_on_solved is
+  // the model.
+  api.addSaveableUserOption("shoutbox_push_notifications", {
+    page: "notifications",
+  });
+
   if (!siteSettings.shoutbox_enabled) {
     return;
   }

@@ -171,10 +171,15 @@ after_initialize do
 
   # The per-user switch for push notifications about moments
   # (user_options.shoutbox_push_notifications): listed here, the preferences
-  # form saves it like any core option; on the serializer, the form shows
-  # the stored value (the chat plugin's chat_enabled is the model)
+  # form saves it like any core option; on the serializers, the form shows
+  # the stored value. Two serializers carry a user's options (the chat
+  # plugin registers on both): the full one — the preferences page's model
+  # and what a save returns — and the reduced one behind /session/current.json.
   UserUpdater::OPTION_ATTR.push(:shoutbox_push_notifications)
   add_to_serializer(:user_option, :shoutbox_push_notifications) do
+    object.shoutbox_push_notifications
+  end
+  add_to_serializer(:current_user_option, :shoutbox_push_notifications) do
     object.shoutbox_push_notifications
   end
 
