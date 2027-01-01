@@ -49,7 +49,11 @@ module DiscourseShoutbox
     # crawler layout, the way a topic does; the view is not counted (core
     # keeps crawlers out of its topic views as well).
     def page
-      raise Discourse::NotFound unless request.format.html?
+      # anything that is not an API request gets the page, the way core tells
+      # page requests from API ones (ApplicationController): a link-preview
+      # fetcher often asks for `*/*`, and insisting on an html format used to
+      # answer it with 404 — no preview on Facebook, Slack, Discord…
+      raise Discourse::NotFound if request.format.json?
 
       @message =
         ShoutboxMessage
