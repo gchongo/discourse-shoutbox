@@ -2327,6 +2327,7 @@ export function mountShoutbox(
   widget.destroy = () => {
     widget.destroyed = true;
     widgets.delete(widget);
+    widget.stopComposeGuard?.();
     widget.moreObserver?.disconnect();
     if (widget.moreOnScroll) {
       window.removeEventListener("scroll", widget.moreOnScroll);
@@ -2363,6 +2364,46 @@ export function mountShoutbox(
   };
 
   widgets.add(widget);
+
+  // "Start a new moment" (composeShoutbox): the composer in view and holding
+  // the caret. Where there is none yet the ask waits for it (renderFoot); a
+  // page without a composer — the bookmarks view, a user's page, a viewer who
+  // may not post — keeps it and never acts on it (the asker brings the whole
+  // feed for those)
+  if (variant === "page") {
+    widget.compose = () => {
+      const ta = widget.els.composer;
+      if (!ta) {
+        widget.composePending = true;
+        return;
+      }
+      ta.scrollIntoView({ block: "center" });
+      ta.focus();
+
+      // The Create menu that asked (the mobile tab bar) hands focus back to
+      // its own trigger as it closes, a beat after the ask: for a moment the
+      // composer takes the caret back from that trigger alone — a tap
+      // anywhere else is the user's, and keeps
+      widget.stopComposeGuard?.();
+      const takeBack = (event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(".mobile-tab-bar-create-trigger")
+        ) {
+          ta.focus();
+        }
+      };
+      document.addEventListener("focusin", takeBack, true);
+      const stop = () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("focusin", takeBack, true);
+      };
+      const timer = window.setTimeout(stop, COMPOSE_FOCUS_GUARD_MS);
+      widget.stopComposeGuard = stop;
+    };
+    // an ask that came while this page was still on its way in
+    widget.composePending = Date.now() - composeAskedAt < COMPOSE_ASK_MS;
+  }
 
   // The page variant puts the composer on top: fill it from what the session
   // already knows, so the feed landing later pushes nothing down (and typing
@@ -2416,6 +2457,25 @@ function repaintEmojiRows(widget) {
 
 export function unmountShoutbox(widget) {
   widget?.destroy();
+}
+
+// "Start a new moment" from anywhere — the mobile tab bar's Create menu
+// ("New moment", the moments-tab plugin) asks for it through the
+// "shoutbox:compose" app event, which the initializer listens for. Every board
+// page on the document brings its composer into view; on another page, or on
+// a view without a composer, nothing happens here — the ask is remembered for
+// COMPOSE_ASK_MS, and the page the asker then brings takes it over as it
+// mounts (the page change may not be settled when the ask arrives)
+const COMPOSE_ASK_MS = 5000;
+// how long after an ask the composer takes its caret back from the Create
+// menu's trigger (measured live: the menu gives focus back ~50 ms after the
+// ask; its close animation on a phone may take a little longer)
+const COMPOSE_FOCUS_GUARD_MS = 1000;
+let composeAskedAt = 0;
+
+export function composeShoutbox() {
+  composeAskedAt = Date.now();
+  widgets.forEach((w) => w.compose?.());
 }
 
 // The list's placeholder row (core's spinner), also its empty / failed row.
@@ -5698,6 +5758,12 @@ function submit(widget) {
       send.disabled = !canSend(ta.value, pending);
       ta.focus();
     });
+
+  // an ask to start a new moment that found no composer to focus: here it is
+  if (widget.composePending) {
+    widget.composePending = false;
+    widget.compose();
+  }
 }
 
 // The @-mention autocomplete's anchor: a zero-height wrap right under the

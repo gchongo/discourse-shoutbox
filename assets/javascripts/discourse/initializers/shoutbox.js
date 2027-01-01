@@ -3,10 +3,13 @@
 // 2. sidebar community-section link to /shoutbox (shoutbox_sidebar_link)
 // 3. [data-shoutbox-mount] auto-mount contract for arbitrary placements
 //    (custom sidebar widgets, theme connectors, admin HTML blocks…)
+// 4. "New moment" — the mobile tab bar's Create menu asks for the board's
+//    composer through the "shoutbox:compose" app event
 import { apiInitializer } from "discourse/lib/api";
 import { i18n } from "discourse-i18n";
 import {
   closeLayers,
+  composeShoutbox,
   mountShoutbox,
   preloadShoutbox,
   unmountShoutbox,
@@ -156,6 +159,11 @@ export default apiInitializer((api) => {
   if (!siteSettings.shoutbox_enabled) {
     return;
   }
+
+  // "New moment" in the mobile tab bar's Create menu (the moments-tab plugin
+  // names it; nothing else sends this): the board page's composer takes the
+  // caret, and a page still on its way in takes the ask as it mounts
+  api.onAppEvent("shoutbox:compose", composeShoutbox);
 
   // A page that will mount the board (or the homepage panel) pulls the feed
   // now, while the app is still booting — the round trip then overlaps the
