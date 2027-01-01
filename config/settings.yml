@@ -56,3 +56,10 @@ shoutbox:
       - existing
     depends_on:
       - "shoutbox_enabled"
+  # the first link in a moment gets a card for what it leads to (a YouTube or
+  # Bilibili video plays where the card is). The card is made apart from the
+  # posting, so switching this off only stops cards from being shown and made
+  shoutbox_link_previews:
+    default: true
+    depends_on:
+      - "shoutbox_enabled"

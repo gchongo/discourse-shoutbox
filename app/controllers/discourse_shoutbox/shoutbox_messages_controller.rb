@@ -308,6 +308,7 @@ module DiscourseShoutbox
       end
 
       if save_with_tags(message)
+        prepare_link_preview(message)
         serialized = serialize_messages(message)
         MessageBus.publish(
           DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
@@ -394,6 +395,9 @@ module DiscourseShoutbox
       message.edited_at = Time.zone.now
 
       if save_with_tags(message)
+        # before the moment is told around: the card of a link that went
+        # leaves with this very update
+        prepare_link_preview(message)
         serialized = serialize_messages(message)
         MessageBus.publish(
           DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
@@ -686,6 +690,26 @@ module DiscourseShoutbox
       true
     rescue ActiveRecord::RecordInvalid
       false
+    end
+
+    # A moment's first link gets its card apart from the posting — a job, so
+    # the posting never waits on another site. The same link as the card
+    # already on the moment needs nothing; a new link, or none left, takes
+    # the old card off at once, and a new link queues the job. Nothing of it
+    # may fail a posting.
+    def prepare_link_preview(message)
+      return unless SiteSetting.shoutbox_link_previews
+
+      address = DiscourseShoutbox::LinkPreview.address_in(message.message.to_s)
+      stored = message.link_preview
+      return if address.present? && stored.is_a?(Hash) && stored["url"] == address
+
+      message.update_link_preview!(nil) if stored.present?
+      return if address.blank?
+
+      Jobs.enqueue(:generate_shoutbox_link_preview, message_id: message.id)
+    rescue StandardError => e
+      Rails.logger.warn("[discourse-shoutbox] link preview not queued: #{e}")
     end
 
     # The site tag behind a tag view — its name as the site spells it, its

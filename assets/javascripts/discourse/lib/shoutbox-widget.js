@@ -28,6 +28,12 @@ const JT_EXPAND_SVG =
 const REPLY_ICON_SVG =
   '<svg class="fa d-icon d-icon-reply svg-icon" fill="currentColor" role="img" aria-hidden="true"><use href="#reply"></use></svg>';
 
+// The play button's triangle of a video card: Font Awesome's solid "play",
+// the path itself. iconHTML("play") would resolve to the theme's own rounded
+// replacement, which is no triangle to sit in the middle of a circle.
+const PLAY_ICON_SVG =
+  '<svg class="fa d-icon d-icon-play svg-inline--fa svg-icon" fill="currentColor" role="img" aria-hidden="true" viewBox="0 0 448 512"><path d="M424.4 214.7L72.4 6.6C43.8-10.3 0 6.1 0 47.9V464c0 37.5 40.7 60.1 72.4 41.3l352-208c31.4-18.5 31.5-64.1 0-82.6z"></path></svg>';
+
 // The search glass. The jtech theme's sprite carries none of core's `search`
 // symbol — only its own `jt-search` — and the theme registered no swap for
 // the name (it did for the other icons this board asks for), so on such a
@@ -1029,6 +1035,20 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           rememberSiteTags(m);
           messages.set(m.id, m);
           widgets.forEach((w) => w.updateRow(m));
+        } else if (data?.type === "link_preview") {
+          // the first link's card, made apart from the posting: it joins the
+          // moment every surface already holds, and only its row is drawn
+          // again — never while its words are being edited (those are the
+          // user's in progress; the card is there when they are done)
+          const m = messages.get(data.id);
+          if (!m) {
+            return;
+          }
+          m.link_preview = data.link_preview || null;
+          if (editing && editing.id === m.id) {
+            return;
+          }
+          widgets.forEach((w) => w.updateRow(m));
         } else if (data?.type === "liked") {
           popularStaleSoon();
           const m = messages.get(data.id);
@@ -1408,14 +1428,179 @@ function linkCardStat(icon, n, title) {
   return stat;
 }
 
+// The moment's cards in one row, after the text and pictures: a card per
+// topic its words address (up to the server's limit), then the card of its
+// first link (the builders under "the first link's card" below). Nothing
+// when the moment has neither.
 function appendLinkCards(parent, m) {
   const cards = Object.values(m.topic_links || {});
-  if (cards.length === 0) {
+  const preview = m.link_preview?.title ? m.link_preview : null;
+  if (cards.length === 0 && !preview) {
     return;
   }
   const wrap = el("div", "shoutbox__linkcards");
   cards.forEach((card) => wrap.appendChild(buildLinkCard(card)));
+  if (preview) {
+    wrap.appendChild(
+      preview.embed ? buildVideoCard(preview) : buildPageCard(preview)
+    );
+  }
   parent.appendChild(wrap);
+}
+
+// The addresses a card stands for — the topics' and the first link's — as
+// one map for renderRichText: an address with a card leaves the text, and
+// only what was not part of it stays.
+function coveredAddresses(m) {
+  const covered = { ...(m.topic_links || {}) };
+  if (m.link_preview?.url) {
+    covered[m.link_preview.url] = null;
+  }
+  return covered;
+}
+
+// ── the first link's card (a preview of what it leads to) ────────────────────
+// The first link in a moment's words gets one card, the way X previews a
+// link. A page: its site, title, description and picture, the whole card one
+// link. A YouTube or Bilibili video: its cover with a play button over it —
+// the video plays where the card is — and, under it, the site, the title (a
+// link to the video's page) and the channel. The server makes the card
+// apart from the posting (a job), so it can arrive after the moment: the
+// "link_preview" event brings it to the boards that are open. Every word of
+// it comes from another site: it goes in as text, never as markup. It joins
+// the row of topic cards (appendLinkCards).
+
+// A video: the cover in the video's own 16:9 frame, a play button over it;
+// under it the site, the title and the channel. The card itself is not a
+// link — a click on it that is neither the button nor the title opens the
+// moment, as a click anywhere on its row does.
+function buildVideoCard(preview) {
+  const card = el("div", "shoutbox__linkcard shoutbox__linkcard--video");
+  const media = el("div", "shoutbox__linkcard-media");
+
+  // the cover fills the frame (the stylesheet does it); it sits outside the
+  // button — a button is no containing block for a percentage height — and
+  // the button lies over it, transparent but for the play sign
+  const cover = previewImg(preview.image, "shoutbox__linkcard-cover");
+  if (cover) {
+    cover.addEventListener("error", () => media.classList.add("is-broken"), {
+      once: true,
+    });
+    media.appendChild(cover);
+  } else {
+    media.classList.add("is-broken");
+  }
+
+  const play = document.createElement("button");
+  play.type = "button";
+  play.className = "shoutbox__linkcard-play";
+  play.title = i18n("shoutbox.preview_play");
+  play.setAttribute("aria-label", i18n("shoutbox.preview_play"));
+  const badge = el("span", "shoutbox__linkcard-badge");
+  badge.innerHTML = PLAY_ICON_SVG;
+  play.appendChild(badge);
+  play.addEventListener("click", (event) => {
+    event.stopPropagation();
+    playVideo(media, preview.embed);
+  });
+
+  media.appendChild(play);
+  card.appendChild(media);
+  card.appendChild(buildPreviewText(preview, "shoutbox__linkcard-text"));
+  return card;
+}
+
+// A page: its site, title and description on the left, a square cut of its
+// picture on the right — the whole card one link to the page. A page with
+// no picture, or whose picture does not load, keeps the words alone.
+function buildPageCard(preview) {
+  const a = makeLink(
+    previewHref(preview),
+    "shoutbox__linkcard shoutbox__linkcard--page"
+  );
+  a.target = "_blank";
+  a.rel = "noopener nofollow ugc";
+  const body = el("span", "shoutbox__linkcard-body");
+  body.appendChild(el("span", "shoutbox__linkcard-site", preview.site));
+  body.appendChild(el("span", "shoutbox__linkcard-title", preview.title));
+  if (preview.text) {
+    body.appendChild(el("span", "shoutbox__linkcard-excerpt", preview.text));
+  }
+  a.appendChild(body);
+
+  const img = previewImg(preview.image, "shoutbox__linkcard-thumb-img");
+  if (img) {
+    const thumb = el("span", "shoutbox__linkcard-thumb");
+    img.addEventListener("error", () => thumb.remove(), { once: true });
+    thumb.appendChild(img);
+    a.appendChild(thumb);
+  }
+  return a;
+}
+
+function buildPreviewText(preview, cls) {
+  const text = makeLink(previewHref(preview), cls);
+  text.target = "_blank";
+  text.rel = "noopener nofollow ugc";
+  text.appendChild(el("span", "shoutbox__linkcard-site", preview.site));
+  text.appendChild(el("span", "shoutbox__linkcard-title", preview.title));
+  if (preview.text) {
+    text.appendChild(el("span", "shoutbox__linkcard-by", preview.text));
+  }
+  return text;
+}
+
+// Where a card leads: the page's own address as the server resolved it, or
+// (a card without one) the link as it stands in the text
+function previewHref(preview) {
+  if (preview.link) {
+    return preview.link;
+  }
+  return /^www\./i.test(preview.url || "")
+    ? `https://${preview.url}`
+    : preview.url;
+}
+
+// A card's picture, out of the server's card: this site's own copy (a path
+// here) or the page's own address. Anything else draws nothing, and the
+// card stays words. `alt` stays empty — the title beside it says what it is.
+function previewImg(src, cls) {
+  const url = typeof src === "string" ? src.trim() : "";
+  const ok =
+    /^https?:\/\//i.test(url) || (url.startsWith("/") && !url.startsWith("//"));
+  if (!ok) {
+    return null;
+  }
+  const img = document.createElement("img");
+  img.className = cls;
+  img.alt = "";
+  img.loading = "lazy";
+  img.decoding = "async";
+  img.src = url;
+  return img;
+}
+
+// Only the two players the server names, and only over https: the address
+// is the server's, but a card is data from other sites all the same.
+const EMBED_SRC_RE =
+  /^https:\/\/(?:www\.youtube\.com\/embed\/|player\.bilibili\.com\/player\.html\?)/;
+
+// The cover gives way to the video's own player, in the cover's place. Once:
+// after that, a click there is the player's.
+function playVideo(media, src) {
+  if (media.querySelector("iframe") || !EMBED_SRC_RE.test(src || "")) {
+    return;
+  }
+  const frame = document.createElement("iframe");
+  frame.className = "shoutbox__linkcard-frame";
+  frame.src = src;
+  frame.allow =
+    "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
+  frame.setAttribute("allowfullscreen", "");
+  frame.referrerPolicy = "strict-origin-when-cross-origin";
+  frame.title = i18n("shoutbox.preview_player");
+  media.replaceChildren(frame);
+  media.classList.add("is-playing");
 }
 
 // A moment that was nothing but the address — or addresses — its cards now
@@ -2394,7 +2579,7 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   }
   // The home panel is a preview of the board (three lines of each moment):
   // its links stay links, and the cards are for the board itself
-  const linkCards = widget.variant === "panel" ? null : m.topic_links;
+  const linkCards = widget.variant === "panel" ? null : coveredAddresses(m);
   renderRichText(text, esc(m.message), m.media, m.tags, linkCards);
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
@@ -3432,7 +3617,7 @@ function openReplyModal(widget, m, opts = {}) {
     parent.message || "",
     parent.media,
     parent.tags,
-    parent.topic_links
+    coveredAddresses(parent)
   );
   collapseEmptyText(content);
   appendLinkCards(content, parent);
@@ -4510,7 +4695,11 @@ function plainExcerpt(text) {
 // that has a topic's card on the board is not words: it leaves the excerpt.
 function excerptFor(m) {
   let text = plainExcerpt(m.message);
-  Object.keys(m.topic_links || {}).forEach((url) => {
+  const covered = Object.keys(m.topic_links || {});
+  if (m.link_preview?.url) {
+    covered.push(m.link_preview.url);
+  }
+  covered.forEach((url) => {
     text = text.split(url).join(" ");
   });
   return text.replace(/\s+/g, " ").trim().slice(0, 80);
@@ -5910,7 +6099,13 @@ export function mountShoutboxDetail(rootEl, { id }) {
     }
 
     const content = el("div", "shoutbox-detail__content");
-    renderRichText(content, m.message || "", m.media, m.tags, m.topic_links);
+    renderRichText(
+      content,
+      m.message || "",
+      m.media,
+      m.tags,
+      coveredAddresses(m)
+    );
     collapseEmptyText(content);
     cardCol.appendChild(content);
     grid.appendChild(cardCol);

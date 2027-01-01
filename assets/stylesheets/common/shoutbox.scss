@@ -2435,6 +2435,9 @@ html.shoutbox-layer-open {
 // level, after the pictures, and line up with the text (the stats strip's
 // inset)
 .shoutbox-detail__linkcards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   margin: var(--space-2) 0 0 var(--shoutbox-gutter);
 }
 
@@ -2448,6 +2451,144 @@ html.shoutbox-layer-open {
   .shoutbox-detail__content
 ).is-empty {
   display: none;
+}
+
+// ── 10c. the first link's card (a preview of what it leads to) ───────────────
+// The same card as a topic's (10b), in two shapes. A page: the words on the
+// left (site, title, description) and a square cut of its picture on the
+// right. A video: its cover in the video's own 16:9 frame with a play
+// button over it, the site, the title and the channel under it — the player
+// takes the cover's place. A card of either shape joins the row of topic
+// cards and answers to the same hover; never wider than a moment's words
+// need to be, so a cover on the wide page stays a cover.
+.shoutbox__linkcard--page {
+  flex-direction: row;
+  align-items: stretch;
+  gap: var(--space-3);
+}
+
+.shoutbox__linkcard-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.shoutbox__linkcard-thumb {
+  flex: 0 0 clamp(4.5rem, 28%, 8rem);
+  align-self: stretch;
+  overflow: hidden;
+  background: var(--shoutbox-hover);
+  border-radius: var(--shoutbox-radius-sm);
+}
+
+.shoutbox__linkcard-thumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shoutbox__linkcard--video {
+  gap: 0;
+  max-width: 34rem;
+  padding: 0;
+  overflow: hidden;
+}
+
+.shoutbox__linkcard-media {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: rgb(0 0 0 / 90%);
+}
+
+.shoutbox__linkcard-play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  width: 100%;
+  padding: 0;
+  place-items: center;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+// the cover fills the frame, its own shape cropped to the frame's (16:9) —
+// absolute, so nothing it inherits can give it the picture's own height
+.shoutbox__linkcard-cover {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.shoutbox__linkcard-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: 3rem;
+  height: 3rem;
+  color: #fff;
+  background: rgb(0 0 0 / 60%);
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  transition: background-color var(--shoutbox-motion);
+  place-items: center;
+
+  // a triangle looks centered a touch to the right of its box's center
+  .svg-icon {
+    width: 1.35rem;
+    height: 1.35rem;
+    margin-left: 0.15rem;
+  }
+}
+
+.shoutbox__linkcard-play:hover .shoutbox__linkcard-badge,
+.shoutbox__linkcard-play:focus-visible .shoutbox__linkcard-badge {
+  background: rgb(0 0 0 / 80%);
+}
+
+// a cover that did not load: the frame stays — it is the player's place too
+// — and the picture's broken icon does not
+.shoutbox__linkcard-media.is-broken .shoutbox__linkcard-cover {
+  display: none;
+}
+
+.shoutbox__linkcard-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.shoutbox__linkcard-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: var(--space-3) var(--space-4);
+  color: var(--shoutbox-text);
+  text-decoration: none;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-text);
+
+    .shoutbox__linkcard-title {
+      text-decoration: underline;
+    }
+  }
+}
+
+.shoutbox__linkcard-by {
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
 }
 
 // ── 11. sidebar cards ────────────────────────────────────────────────────────

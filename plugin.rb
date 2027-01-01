@@ -308,6 +308,8 @@ after_initialize do
     app/models/reviewable_shoutbox_message
     app/serializers/shoutbox_message_serializer
     app/serializers/reviewable_shoutbox_message_serializer
+    app/services/discourse_shoutbox/link_preview
+    app/jobs/regular/generate_shoutbox_link_preview
     app/controllers/discourse_shoutbox/shoutbox_messages_controller
   ].each { |path| require_relative path }
 

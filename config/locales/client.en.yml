@@ -148,6 +148,9 @@ en:
       # the review queue's row for a reported moment
       reviewable_moment: "Moment"
       reviewable_open: "Open the moment"
+      # the card a moment gets for its first link
+      preview_play: "Play video"
+      preview_player: "Video player"
     # The popup a moment’s notification raises while the user is on the site
     # (core’s desktop-notifications.js reads notifications.popup.<type name>).
     # This one block takes %{…} placeholders, as core’s own popup texts do.

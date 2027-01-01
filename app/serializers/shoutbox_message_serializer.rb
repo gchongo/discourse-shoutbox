@@ -19,7 +19,8 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
              :reply_to_username,
              :tags,
              :media,
-             :topic_links
+             :topic_links,
+             :link_preview
 
   has_one :user, serializer: ::BasicUserSerializer, embed: :objects
 
@@ -37,6 +38,17 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
   # the viewer's own: a topic they may not see is not in it.
   def topic_links
     options[:topic_links] || {}
+  end
+
+  # The card of the moment's first link (DiscourseShoutbox::LinkPreview):
+  # { url, link, kind, site, title, text, image, embed } — the link's address
+  # as it stands in the text being the key the client hides it by — or nil.
+  # Read from the stored card, so it is the same for every viewer; nil too
+  # while the plugin setting is off.
+  def link_preview
+    return nil unless SiteSetting.shoutbox_link_previews
+
+    DiscourseShoutbox::LinkPreview.public_data(object.link_preview)
   end
 
   def can_delete

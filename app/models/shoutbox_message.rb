@@ -153,6 +153,16 @@ class ShoutboxMessage < ActiveRecord::Base
     plain.length > DESCRIPTION_MAX ? "#{plain[0, DESCRIPTION_MAX - 1]}…" : plain
   end
 
+  # The card of the moment's first link (DiscourseShoutbox::LinkPreview),
+  # stored whole by the job that made it; nil takes it off. Saved without the
+  # validations the words go through — nothing of the words changed, and a
+  # word blocked since they were written must not keep a card from being
+  # stored or removed (the pin toggle saves this way for the same reason).
+  def update_link_preview!(card)
+    self.link_preview = card
+    save!(validate: false)
+  end
+
   # #tags live in the message text itself (memos-style) and are the site's
   # tags: the column holds the names the site accepts for it (.resolve_tags)
   # and powers the tag filter and the tags side card. The controller fills it
@@ -369,6 +379,10 @@ class ShoutboxMessage < ActiveRecord::Base
         .scan(UPLOAD_SHORT_URL_RE)
         .filter_map { |url| Upload.find_by(sha1: Upload.sha1_from_short_url(url))&.id }
         .uniq
+    # the picture of the link preview is this moment's too — the set is
+    # written whole, so a save that left it out would orphan the file
+    preview = link_preview
+    upload_ids << preview["upload_id"] if preview.is_a?(Hash) && preview["upload_id"]
     UploadReference.ensure_exist!(upload_ids: upload_ids, target: self)
   end
 
