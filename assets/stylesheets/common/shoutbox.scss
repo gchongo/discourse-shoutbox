@@ -3405,11 +3405,17 @@ html.shoutbox-layer-open {
     margin-inline: calc(-1 * var(--space-4));
   }
 
-  // stats strips spread evenly across the card on phones (feed cards, detail
-  // replies and the detail message alike)
-  .shoutbox__item > .shoutbox__foot,
-  .shoutbox-detail__stats {
-    justify-content: space-between;
+  // stats strips on phones (feed cards, detail replies and the detail message
+  // alike): the slots stay together from the left and the time stands on its
+  // own at the right end, its words flush with the content column — the
+  // user's wish (2027-01-01); spread evenly as before, the time read as one
+  // more stat beside the view count ("1 23m"). The time's auto margin takes
+  // all the room the slots leave, so the strips need no other placing here;
+  // wider screens keep the whole row right-aligned (the base rule)
+  .shoutbox__item > .shoutbox__foot > .shoutbox__permalink,
+  .shoutbox-detail__stats > .--activity {
+    justify-content: flex-end;
+    margin-left: auto;
   }
 
   // the media block is the same carousel on phones as on wider screens —

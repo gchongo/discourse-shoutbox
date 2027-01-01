@@ -1,5 +1,3 @@
 import ShoutboxDetail from "../components/shoutbox-detail.gjs";
 
-export default <template>
-  <ShoutboxDetail />
-</template>
+export default <template><ShoutboxDetail /></template>
