@@ -148,6 +148,93 @@ module ::DiscourseShoutbox
     )
   end
 
+  # ── reports (core's review queue) ─────────────────────────────────────────
+  # The reasons a moment can be reported under: the system flags that fit a
+  # moment (not "off topic", which is about a thread, nor "notify user", which
+  # sends a private message) — the enabled ones — plus any flag an admin
+  # aimed at moments in the flag form. The client offers the same names
+  # (FLAG_REASONS in lib/shoutbox-widget.js).
+  FLAG_REASON_NAMES = %w[inappropriate spam illegal notify_moderators].freeze
+
+  def self.flag_reasons
+    Flag.enabled.where(name: FLAG_REASON_NAMES).or(
+      Flag.enabled.applicable_to("ShoutboxMessage"),
+    )
+  end
+
+  # What the queue keeps of a moment: its words (the raw text for the word
+  # lists to read back, a plain censored line to show) and its page — the
+  # moment may be gone by the time staff look
+  def self.review_payload(message)
+    {
+      "raw" => message.message.to_s,
+      "excerpt" => WordWatcher.censor_text(message.plain_text)[0, 300],
+      "url" => "/shoutbox/m/#{message.id}",
+    }
+  end
+
+  # A member's report of a moment (POST /shoutbox/messages/:id/flag): one
+  # pending report per moment, which every later report joins with its own
+  # score — core's rule for posts (Reviewable.needs_review! finds the row
+  # again). False when this member already reported it while it is pending.
+  # Staff may act on the spot (the dialog's "Take action…"): the moment goes
+  # as under "agree and delete".
+  def self.flag!(message, user, flag_type_id, take_action: false)
+    reported =
+      ReviewableShoutboxMessage
+        .where(target: message, status: Reviewable.statuses[:pending])
+        .joins(:reviewable_scores)
+        .where(reviewable_scores: { user_id: user.id })
+        .exists?
+    return false if reported
+
+    reviewable =
+      ReviewableShoutboxMessage.needs_review!(
+        created_by: user,
+        target: message,
+        reviewable_by_moderator: true,
+        potential_spam: flag_type_id == ReviewableScore.types[:spam],
+        target_created_by: message.user,
+        payload: review_payload(message),
+      )
+    reviewable.add_score(user, flag_type_id, take_action: take_action)
+    reviewable.perform(user, :agree_and_delete) if take_action
+    true
+  end
+
+  # The Flag word list, on a moment just saved: the report goes to the queue
+  # on its own, as Jobs::ProcessPost does for a post — raised by the system,
+  # the words in the score's context (the queue lists them), and not for
+  # staff or staged authors (core's rule).
+  def self.review_words!(message)
+    author = message.user
+    return if author&.staff? || author&.staged?
+
+    words =
+      WordWatcher
+        .new(message.message.to_s)
+        .word_matches_for_action?(:flag, all_matches: true)
+    return if words.blank?
+
+    reviewable =
+      ReviewableShoutboxMessage.needs_review!(
+        created_by: Discourse.system_user,
+        target: message,
+        reviewable_by_moderator: true,
+        potential_spam: false,
+        target_created_by: author,
+        payload: review_payload(message),
+      )
+    reviewable.add_score(
+      Discourse.system_user,
+      ReviewableScore.types[:inappropriate],
+      reason: :watched_word,
+      context: words.join(","),
+    )
+  rescue StandardError => e
+    Rails.logger.warn("[discourse-shoutbox] watched-word report failed: #{e}")
+  end
+
   # Standalone gate: the shoutbox no longer depends on any other plugin's
   # master switch.
   def self.enabled?
@@ -196,6 +283,14 @@ after_initialize do
     user&.staff? || message.user_id == user&.id
   end
 
+  # Who may report a moment (the "Report" entry): signed in, not silenced,
+  # never their own — and not a staff member's unless the site lets staff
+  # content be flagged (core's own allow_flagging_staff)
+  add_to_class(:guardian, :can_flag_shoutbox_message?) do |message|
+    authenticated? && !is_silenced? && message.user_id != user.id &&
+      (SiteSetting.allow_flagging_staff || !message.user&.staff?)
+  end
+
   # A deleted user's moments go with them, whole threads included
   # (ShoutboxMessage.remove_user_content!), and so does what they left on
   # other people's moments — likes, bookmarks (remove_user_marks!)
@@ -210,9 +305,17 @@ after_initialize do
     app/models/shoutbox_message
     app/models/shoutbox_like
     app/models/shoutbox_bookmark
+    app/models/reviewable_shoutbox_message
     app/serializers/shoutbox_message_serializer
+    app/serializers/reviewable_shoutbox_message_serializer
     app/controllers/discourse_shoutbox/shoutbox_messages_controller
   ].each { |path| require_relative path }
+
+  # A reported moment is handled by core's review queue (/review): the type
+  # must be registered or its rows are left out of the list, and "ShoutboxMessage"
+  # must be a known flag target before an admin can aim a custom flag at moments
+  register_reviewable_type ReviewableShoutboxMessage
+  DiscoursePluginRegistry.register_flag_applies_to_type("ShoutboxMessage", self)
 
   # The plugin's own templates — a moment's page (shoutbox_messages#page) —
   # join the search path here: nothing puts a plugin's app/views on it by
@@ -256,6 +359,9 @@ after_initialize do
       post "/messages/:id/pin" => "shoutbox_messages#pin", defaults: { format: :json }
       # keeps a moment for the viewer, or lets it go
       post "/messages/:id/bookmark" => "shoutbox_messages#bookmark",
+           defaults: { format: :json }
+      # a member reports a moment to the staff (core's review queue)
+      post "/messages/:id/flag" => "shoutbox_messages#flag",
            defaults: { format: :json }
       post "/messages/:id/view" => "shoutbox_messages#view", defaults: { format: :json }
       # a moment counts as seen once its card is on screen; the boards report

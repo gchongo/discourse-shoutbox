@@ -144,6 +144,15 @@ export default apiInitializer((api) => {
     page: "notifications",
   });
 
+  // A reported moment's row in the review queue (/review): core draws the
+  // row and its action buttons, the plugin what the moment said. The name is
+  // the reviewable's type, ReviewableShoutboxMessage.
+  api.registerReviewableComponent(
+    "ReviewableShoutboxMessage",
+    async () =>
+      (await import("../components/reviewable/shoutbox-message.gjs")).default
+  );
+
   if (!siteSettings.shoutbox_enabled) {
     return;
   }

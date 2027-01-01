@@ -19,6 +19,7 @@ en:
     upload_failed: "Image upload failed. Try a different file."
     too_many_images: "A message can hold at most %{count} images."
     deleted_user: "Deleted user"
+    already_flagged: "You have already reported this moment; the staff have not handled that report yet."
     share:
       replying_to: "Replying to @%{username}"
       replies:
@@ -35,3 +36,22 @@ en:
     popup:
       shoutbox_reply: "%{username} replied to your moment - %{site_title}"
       shoutbox_mention: "%{username} mentioned you in a moment - %{site_title}"
+  # The review queue (/review) reads a reported moment's actions here. The
+  # first key is the plugin's own name (ReviewableActionBuilder looks up
+  # <plugin>.reviewables.actions.<action>.title / .description); the bundle
+  # titles are core's own.
+  discourse_shoutbox:
+    reviewables:
+      actions:
+        agree_and_delete:
+          title: "Delete moment"
+          description: "Agree with the report and delete the moment, with everything answered under it."
+        agree_and_keep_message:
+          title: "Keep moment"
+          description: "Agree with the report and leave the moment as it is."
+        disagree:
+          title: "Keep moment"
+          description: "Disagree with the report and leave the moment as it is."
+        ignore:
+          title: "Ignore report"
+          description: "Remove the report from the queue without acting on the moment."

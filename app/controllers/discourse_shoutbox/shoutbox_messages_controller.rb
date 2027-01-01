@@ -328,6 +328,9 @@ module DiscourseShoutbox
           notified_ids << mentioned.id
         end
 
+        # the Flag word list: a moment that hits it reports itself to the staff
+        DiscourseShoutbox.review_words!(message)
+
         render json: { message: serialized }
       else
         render_json_error(message)
@@ -396,6 +399,8 @@ module DiscourseShoutbox
           DiscourseShoutbox::MESSAGE_BUS_CHANNEL,
           { type: "updated", message: serialized },
         )
+        # a rewrite may hit the Flag word list where the original did not
+        DiscourseShoutbox.review_words!(message)
         render json: { message: serialized }
       else
         render_json_error(message)
@@ -433,6 +438,34 @@ module DiscourseShoutbox
         DiscourseShoutbox.notify!(message.user, :shoutbox_like, current_user, message)
       end
       render json: { like_count: message.like_count, liked: liked }
+    end
+
+    # POST /shoutbox/messages/:id/flag — a member reports a moment to the
+    # staff: it joins core's review queue (/review) under the reason sent
+    # (DiscourseShoutbox.flag!); nothing else happens to the moment. No more
+    # often than core's chat lets a message be reported. A reason the site
+    # does not offer for moments is refused, and so is a second report of a
+    # moment this member reported while that report is still pending.
+    def flag
+      message = ShoutboxMessage.find_by(id: params[:id])
+      raise Discourse::NotFound unless message
+      raise Discourse::InvalidAccess unless guardian.can_flag_shoutbox_message?(message)
+
+      RateLimiter.new(current_user, "shoutbox-flag", 4, 1.minute).performed!
+
+      flag_type_id = params[:flag_type_id].to_i
+      unless DiscourseShoutbox.flag_reasons.exists?(id: flag_type_id)
+        raise Discourse::InvalidParameters.new("unknown report reason")
+      end
+
+      # "Take action…" in the dialog is the staff's own shortcut
+      take_action = params[:take_action].to_s == "true" && current_user.staff?
+
+      if DiscourseShoutbox.flag!(message, current_user, flag_type_id, take_action: take_action)
+        render json: success_json
+      else
+        render_json_error I18n.t("shoutbox.already_flagged")
+      end
     end
 
     # POST /shoutbox/messages/:id/bookmark — keeps the moment for the viewer,

@@ -132,6 +132,22 @@ en:
       # Preferences → Notifications: the per-user switch for push notifications
       push_notifications: "Send me a push notification when someone replies to my moments or mentions me"
       push_notifications_description: "Arrives on the devices and browsers where you have allowed notifications for this site. Likes are not included."
+      # "Report" on a moment: core's flag dialog (the one a post gets) asks the
+      # reason, and the plugin sends it to its own endpoint. The reason texts
+      # replace the dialog's post-worded ones (shoutbox.flag_reasons.<flag name>).
+      flag: "Report"
+      flag_title: "What's wrong with this moment?"
+      flag_submit: "Report"
+      flag_done: "Thanks! Your report has been sent."
+      flag_failed: "Could not send your report"
+      flag_reasons:
+        inappropriate: "This moment contains content that a reasonable person would consider offensive, abusive, or a violation of our community guidelines."
+        spam: "This moment is an advertisement, or vandalism. It is not useful or relevant."
+        illegal: "This moment contains illegal content."
+        notify_moderators: "This moment requires a moderator's attention for another reason not listed above."
+      # the review queue's row for a reported moment
+      reviewable_moment: "Moment"
+      reviewable_open: "Open the moment"
     # The popup a moment’s notification raises while the user is on the site
     # (core’s desktop-notifications.js reads notifications.popup.<type name>).
     # This one block takes %{…} placeholders, as core’s own popup texts do.
@@ -139,3 +155,10 @@ en:
       popup:
         shoutbox_reply: "%{username} replied to your moment - %{site_title}"
         shoutbox_mention: "%{username} mentioned you in a moment - %{site_title}"
+    # What the review queue (/review) calls a reported moment: the row's
+    # type name and the noun in its sentences (core reads review.types.<type>)
+    review:
+      types:
+        reviewable_shoutbox_message:
+          title: "Flagged moment"
+          noun: "moment"

@@ -7,6 +7,7 @@
 // MessageBus "/shoutbox" pushes live creates/deletes/likes/edits/pins to every
 // mounted widget, and a 60s catch-up poll guards against a dropped message.
 import { censorFn } from "pretty-text/censored-words";
+import FlagModal from "discourse/components/modal/flag";
 import { ajax } from "discourse/lib/ajax";
 import { relativeAge } from "discourse/lib/formatter";
 import { iconHTML } from "discourse/lib/icon-library";
@@ -2764,6 +2765,110 @@ function shareMoment(m, permalink) {
   });
 }
 
+// ── reporting a moment ───────────────────────────────────────────────────────
+// "Report" opens core's own flag dialog — the one a post gets — the way the
+// chat plugin opens it for a chat message: the dialog asks for the reason
+// and hands it to a target object (this one), which sends the report to the
+// plugin's endpoint; the report then waits in core's review queue (/review).
+// The reasons are the system flags that fit a moment — the same names as
+// DiscourseShoutbox::FLAG_REASON_NAMES on the server — plus any flag an
+// admin aimed at moments.
+const FLAG_REASONS = new Set([
+  "inappropriate",
+  "spam",
+  "illegal",
+  "notify_moderators",
+]);
+
+class MomentFlag {
+  constructor(message) {
+    this.message = message;
+  }
+
+  title() {
+    return "shoutbox.flag_title";
+  }
+
+  customSubmitLabel() {
+    return "flagging.notify_action";
+  }
+
+  submitLabel() {
+    return "shoutbox.flag_submit";
+  }
+
+  targetsTopic() {
+    return false;
+  }
+
+  editable() {
+    return false;
+  }
+
+  // The dialog shows a reason's own description as HTML: ours are plain
+  // sentences about a moment, not the post-worded ones
+  flagsAvailable(flagModal) {
+    return flagModal.site.flagTypes
+      .filter(
+        (flag) =>
+          FLAG_REASONS.has(flag.name_key) ||
+          (flag.applies_to || []).includes("ShoutboxMessage")
+      )
+      .map((flag) => {
+        flag.set(
+          "description",
+          i18n(`shoutbox.flag_reasons.${flag.name_key}`, {
+            defaultValue: flag.description,
+          })
+        );
+        return flag;
+      });
+  }
+
+  async create(flagModal, opts) {
+    flagModal.args.closeModal();
+    try {
+      await ajax(`/shoutbox/messages/${this.message.id}/flag.json`, {
+        type: "POST",
+        data: {
+          flag_type_id: flagModal.selected.id,
+          message: opts.message,
+          take_action: opts.takeAction,
+        },
+      });
+      toasts()?.success({
+        duration: "short",
+        data: { message: i18n("shoutbox.flag_done") },
+      });
+      return true;
+    } catch (err) {
+      reportError(err, "shoutbox.flag_failed");
+      return false;
+    }
+  }
+}
+
+// Who is offered "Report": a signed-in member, on somebody else's moment.
+// The server has the last word (a silenced member, a staff member's moment).
+const canReport = (m) =>
+  !!viewer?.signed_in && !!m.user?.id && m.user.id !== viewer.id;
+
+function reportMoment(m) {
+  const modal = container()?.lookup("service:modal");
+  if (!modal) {
+    return;
+  }
+  modal.show(FlagModal, {
+    model: {
+      flagTarget: new MomentFlag(m),
+      flagModel: { username: m.user?.username, user_id: m.user?.id },
+      // the dialog's staff shortcuts hide the thing they acted on; a moment
+      // is removed by the server instead (its "deleted" event reaches the board)
+      setHidden() {},
+    },
+  });
+}
+
 // The items of a message's menu. The feed and the detail page share it; a
 // surface that needs its own follow-up (the detail page re-renders its
 // message in place instead of relying on the live events) passes hooks.
@@ -2803,6 +2908,10 @@ function rowMenuItems(m, { permalink, onEdit, onDelete, onPin } = {}) {
     label: i18n("shoutbox.copy_link"),
     onPick: () => copyMessageLink(permalink),
   });
+  // last, as a post's own flag is
+  if (canReport(m)) {
+    items.push({ label: i18n("shoutbox.flag"), onPick: () => reportMoment(m) });
+  }
   return items;
 }
 
