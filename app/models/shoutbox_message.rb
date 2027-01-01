@@ -11,6 +11,7 @@ class ShoutboxMessage < ActiveRecord::Base
            foreign_key: "reply_to_id",
            dependent: :delete_all
   has_many :shoutbox_likes, dependent: :delete_all
+  has_many :shoutbox_bookmarks, dependent: :delete_all
 
   validates :user_id, presence: true
   validates :message, presence: true
@@ -266,12 +267,12 @@ class ShoutboxMessage < ActiveRecord::Base
   end
 
   # Removes whole threads: each root with every reply under it. Nothing is
-  # left behind — not a reply's own replies, not the likes, not the upload
-  # references (so core's upload cleanup can reclaim the files), not the
-  # notifications that led to a removed moment. A parent just outside a
-  # removed tree gets its reply count read again. Every removed moment is
-  # announced as "deleted", so the boards that show it drop it. Returns the
-  # removed ids.
+  # left behind — not a reply's own replies, not the likes or the bookmarks,
+  # not the upload references (so core's upload cleanup can reclaim the
+  # files), not the notifications that led to a removed moment. A parent just
+  # outside a removed tree gets its reply count read again. Every removed
+  # moment is announced as "deleted", so the boards that show it drop it.
+  # Returns the removed ids.
   def self.remove_threads!(roots)
     roots = Array(roots).map(&:to_i).uniq
     roots.select! { |id| exists?(id: id) }
@@ -284,6 +285,7 @@ class ShoutboxMessage < ActiveRecord::Base
 
     UploadReference.where(target_type: name, target_id: ids).delete_all
     ShoutboxLike.where(shoutbox_message_id: ids).delete_all
+    ShoutboxBookmark.where(shoutbox_message_id: ids).delete_all
     where(id: ids).delete_all
 
     # a reply removed from under a moment that stays: its count is read again
@@ -315,6 +317,19 @@ class ShoutboxMessage < ActiveRecord::Base
       .order(:id)
       .pluck(:id)
       .each { |id| remove_threads!(id) }
+  end
+
+  # What a deleted user left on other people's moments — their likes and
+  # their bookmarks — goes with them too, and a removed like comes off its
+  # moment's count. (Run after remove_user_content!: the likes on the user's
+  # own moments went with those.)
+  def self.remove_user_marks!(user_id)
+    liked = ShoutboxLike.where(user_id: user_id).pluck(:shoutbox_message_id)
+    if liked.any?
+      where(id: liked).update_all("like_count = GREATEST(like_count - 1, 0)")
+    end
+    ShoutboxLike.where(user_id: user_id).delete_all
+    ShoutboxBookmark.where(user_id: user_id).delete_all
   end
 
   # Keeps the board bounded when the site asks for it
@@ -350,9 +365,9 @@ class ShoutboxMessage < ActiveRecord::Base
 
   # Nothing of this moment's tree outlives a destroy of it. The upload
   # references of every message under it go, and so do the replies nested
-  # deeper than its own children, with their likes: delete_all skips the
-  # destroy callbacks that would have done it per row, and the association
-  # below only takes the first level — after this has run.
+  # deeper than its own children, with their likes and bookmarks: delete_all
+  # skips the destroy callbacks that would have done it per row, and the
+  # association below only takes the first level — after this has run.
   def purge_upload_references
     ids = self.class.subtree_ids(id)
     UploadReference
@@ -362,6 +377,7 @@ class ShoutboxMessage < ActiveRecord::Base
     return if others.empty?
 
     ShoutboxLike.where(shoutbox_message_id: others).delete_all
+    ShoutboxBookmark.where(shoutbox_message_id: others).delete_all
     self.class.where(id: others).delete_all
   end
 

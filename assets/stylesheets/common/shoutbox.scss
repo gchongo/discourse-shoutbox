@@ -335,6 +335,29 @@
   text-align: center;
 }
 
+// What an empty personal view says (buildEmptyState): a line or two, the way
+// in to log on, or people to start following — the suggested-members card's
+// rows, a few of them, on a card of their own
+.shoutbox__msg--state {
+  min-width: 0;
+}
+
+.shoutbox__msg-action.btn {
+  margin-top: var(--space-1);
+}
+
+.shoutbox__people {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 20rem);
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+}
+
 // ── 4. page layout ───────────────────────────────────────────────────────────
 // width: 100% is load-bearing — the wrap can land inside a grid/flex parent
 // (theme sidebar layouts) where a block child would otherwise shrink-to-fit.
@@ -385,87 +408,92 @@
   }
 }
 
-// ── 4b. the narrow screens' header (< 64rem, where the sidebar is gone) ──────
-// X's own: the Latest / Popular tabs, nothing above them. On wider screens
-// they are not there either: the sidebar holds the search, the tags and the
-// Popular card. The board's tags are not listed on the narrow screens — the
-// #tags in the moments lead to their views.
+// ── 4b. the board's header: X's tabs ─────────────────────────────────────────
+// X's own: the Latest / Popular / Following / Bookmarks tabs, nothing above
+// them — on every width. (Until the two personal views came, they were the
+// narrow screens' alone, where the sidebar is gone; the wider layouts had no
+// way to any view but the feed.) The board's tags are not listed on the
+// narrow screens — the #tags in the moments lead to their views.
+//
+// The tabs stay in view under the site header as the list scrolls: an
+// opaque bar, so the cards pass under it. --header-offset is what core
+// writes at run time for its own sticky header (which is sticky on the
+// wide screens here too).
+//
+// X's header (watchTabScroll toggles is-hidden): scrolling on down the
+// page slides the bar up out of the way, scrolling back up slides it in.
+// It slides under the site header, which is glass — a bar left there
+// would show through it blurred — so it fades as it goes and is not
+// there at all once it has arrived.
 .shoutbox__tabs {
-  display: none;
+  position: sticky;
+  top: var(--header-offset, 3.75rem);
+  z-index: 1;
+  display: flex;
+  flex: 0 0 auto;
+  margin: 0 0 var(--space-3);
+  background: var(--shoutbox-surface);
+  border-bottom: 1px solid var(--shoutbox-border);
+
+  // visibility takes the same duration, not a delay: for as long as the
+  // bar slides it is "visible", "hidden" only once it has arrived — and
+  // "visible" again the moment the slide back begins. (A delay written
+  // with --shoutbox-motion would be no rule at all: the variable carries
+  // an easing as well, which does not fit a delay.)
+  transition:
+    transform var(--shoutbox-motion),
+    opacity var(--shoutbox-motion),
+    visibility var(--shoutbox-motion);
+
+  &.is-hidden {
+    transform: translateY(-100%);
+    opacity: 0;
+    visibility: hidden;
+  }
 }
 
-@media (width < 64rem) {
-  // the tabs stay in view under the site header as the list scrolls: an
-  // opaque bar, so the cards pass under it. --header-offset is what core
-  // writes at run time for its own sticky header.
-  //
-  // X's header (watchTabScroll toggles is-hidden): scrolling on down the
-  // page slides the bar up out of the way, scrolling back up slides it in.
-  // It slides under the site header, which is glass — a bar left there
-  // would show through it blurred — so it fades as it goes and is not
-  // there at all once it has arrived.
-  .shoutbox__tabs {
-    position: sticky;
-    top: var(--header-offset, 3.75rem);
-    z-index: 1;
-    display: flex;
-    flex: 0 0 auto;
-    margin: 0 0 var(--space-3);
-    background: var(--shoutbox-surface);
-    border-bottom: 1px solid var(--shoutbox-border);
+.shoutbox__tab {
+  position: relative;
+  flex: 1 1 0;
+  padding: 0.85rem 0;
+  font-size: var(--shoutbox-text-body);
+  font-weight: 500;
+  color: var(--shoutbox-muted);
+  text-align: center;
+  text-decoration: none;
+  transition:
+    color var(--shoutbox-motion),
+    background-color var(--shoutbox-motion);
 
-    // visibility takes the same duration, not a delay: for as long as the
-    // bar slides it is "visible", "hidden" only once it has arrived — and
-    // "visible" again the moment the slide back begins. (A delay written
-    // with --shoutbox-motion would be no rule at all: the variable carries
-    // an easing as well, which does not fit a delay.)
-    transition:
-      transform var(--shoutbox-motion),
-      opacity var(--shoutbox-motion),
-      visibility var(--shoutbox-motion);
-
-    &.is-hidden {
-      transform: translateY(-100%);
-      opacity: 0;
-      visibility: hidden;
-    }
+  &:hover,
+  &:focus-visible {
+    color: var(--shoutbox-text);
+    background: var(--shoutbox-hover);
   }
 
+  &.is-active {
+    font-weight: 700;
+    color: var(--shoutbox-text);
+
+    // the bar under the tab shown
+    &::after {
+      content: "";
+      position: absolute;
+      inset-inline: 28%;
+      bottom: -1px;
+      height: 3px;
+      border-radius: var(--shoutbox-radius-pill) var(--shoutbox-radius-pill) 0 0;
+      background: var(--shoutbox-accent);
+    }
+  }
+}
+
+// four labels on the narrow phones (up to 384px): one type step down, so
+// that none is cut — "Bookmarks" in 700 needs about 87px at the body size,
+// and a tab of a 375px screen holds 88 (measured: tabsFn)
+@media (width < 24rem) {
   .shoutbox__tab {
-    position: relative;
-    flex: 1 1 0;
-    padding: 0.85rem 0;
-    font-size: var(--shoutbox-text-body);
-    font-weight: 500;
-    color: var(--shoutbox-muted);
-    text-align: center;
-    text-decoration: none;
-    transition:
-      color var(--shoutbox-motion),
-      background-color var(--shoutbox-motion);
-
-    &:hover,
-    &:focus-visible {
-      color: var(--shoutbox-text);
-      background: var(--shoutbox-hover);
-    }
-
-    &.is-active {
-      font-weight: 700;
-      color: var(--shoutbox-text);
-
-      // the bar under the tab shown
-      &::after {
-        content: "";
-        position: absolute;
-        inset-inline: 28%;
-        bottom: -1px;
-        height: 3px;
-        border-radius: var(--shoutbox-radius-pill) var(--shoutbox-radius-pill) 0
-          0;
-        background: var(--shoutbox-accent);
-      }
-    }
+    font-size: var(--shoutbox-text-sm);
   }
 }
 
@@ -531,6 +559,12 @@
   background: var(--shoutbox-surface-raised);
   border: 1px solid var(--shoutbox-border);
   border-radius: var(--shoutbox-radius);
+}
+
+// the bookmarks view has no composer (renderFoot): the frame goes with it,
+// not just what was in it
+.shoutbox--page > .shoutbox__foot.is-empty {
+  display: none;
 }
 
 // The tag view (/shoutbox?tag=x for one of the site's tags): the tag, a link
@@ -1116,6 +1150,18 @@ a.shoutbox__login {
   }
 }
 
+// The bookmark stat (after the like) shows where the strip has room for a
+// fifth slot: five need 5 × 3.4em of the stats font — about 236px at the
+// default font size — so from 15rem of content width up. A narrower card
+// keeps it in the menu alone, where "Bookmark" is on every card (X's and
+// Weibo's phones save from the "…" menu too). The detail page's strip is
+// wide on every screen and always carries the button.
+@container shoutbox-foot (width < 15rem) {
+  .shoutbox__item > .shoutbox__foot > .shoutbox__bookmark {
+    display: none;
+  }
+}
+
 // The stats themselves. Spans and buttons alike never carry a fill; the two
 // interactive ones (reply, like) take the theme's hover tint behind their
 // icon alone (below), and the permalink — text only — answers like a text
@@ -1190,6 +1236,15 @@ a.shoutbox__login {
 }
 
 .shoutbox__like.is-liked {
+  color: var(--shoutbox-accent);
+
+  .d-icon {
+    color: inherit;
+  }
+}
+
+// a kept moment's bookmark reads the same way as a given like
+.shoutbox__bookmark.is-bookmarked {
   color: var(--shoutbox-accent);
 
   .d-icon {

@@ -121,6 +121,14 @@ const LOAD_MORE_PX = 600;
 // the popular view's main list, in the server's rank order
 let popularIds = [];
 const POPULAR_PAGE = 20;
+// the bookmarks view's main list, in the order the moments were kept (newest
+// first) — a reply can be kept as well as a moment, so replies are in it too
+let bookmarkOrder = [];
+// whose moments the following view lists: the people the viewer follows,
+// the viewer's own id among them (X's Following timeline shows own posts too)
+let followingIds = new Set();
+// how many people the viewer follows — none, and the view says how to start
+let followingCount = 0;
 // typing stops, then the server is asked
 const SEARCH_DEBOUNCE_MS = 300;
 // the sidebar's "Popular" card: the hottest moments, best first, straight
@@ -138,6 +146,8 @@ let popularTimer = null;
 const followState = new Map();
 const followBusy = new Set();
 let followStateLoaded = false;
+// whose follow state the people to follow (an empty Following view) asked for
+const followAsked = new Set();
 
 const maxId = () => {
   let max = lastSeenId;
@@ -153,19 +163,25 @@ const catchUp = () => {
   if (!loaded || widgets.size === 0) {
     return;
   }
-  // the feed follows what lands; a search and the ranking are the answer to
-  // the question they were asked
-  if (searchQuery || viewKind === "popular") {
+  // the feed follows what lands; a search and the server-ordered lists (the
+  // ranking, the bookmarks) are the answer to the question they were asked
+  if (searchQuery || isServerOrderedList()) {
     return;
   }
   loadMessages(maxId());
 };
 
 // The moments the list shows, newest first (pinned ones ahead), as the feed
-// and a tag view order them; the popular view's list is the server's ranking.
+// and a tag view order them; the popular view's list is the server's ranking
+// and the bookmarks view's the order its moments were kept — but a search
+// shows its results over any of them (the server-ordered lists know only
+// their own ids; the results are the store's, as in the feed).
 function listRows() {
-  if (viewKind === "popular") {
+  if (!searchQuery && viewKind === "popular") {
     return popularIds.map((id) => messages.get(id)).filter(Boolean);
+  }
+  if (!searchQuery && viewKind === "bookmarks") {
+    return bookmarkOrder.map((id) => messages.get(id)).filter(Boolean);
   }
   const rows = [];
   for (const m of messages.values()) {
@@ -275,6 +291,7 @@ function provisionalViewer() {
   const app = container();
   const currentUser = app?.lookup?.("service:current-user");
   return {
+    id: currentUser?.id,
     signed_in: !!currentUser,
     can_post: !!currentUser,
     max_length:
@@ -370,14 +387,18 @@ function handlePermalink() {
 }
 
 // The page shows one view at a time: the newest moments — all of them, or
-// one tag's (/shoutbox?tag=x) — or the popular ranking
-// (/shoutbox?view=popular); a search shows its results over the first two.
-// A mount for another view than the store holds starts that view over — the
-// stored messages are the old view's, and so is any request still in flight
-// (every loader drops its answer). Leaving the page hands the store back to
-// the plain feed. `force` starts the same view over too (a search ended).
+// one tag's (/shoutbox?tag=x) — or one of the tabbed views, each asked for
+// as ?view=…: the popular ranking, the moments of the people the viewer
+// follows, the viewer's bookmarks. A search shows its results over the feed
+// and the tag view. A mount for another view than the store holds starts
+// that view over — the stored messages are the old view's, and so is any
+// request still in flight (every loader drops its answer). Leaving the page
+// hands the store back to the plain feed. `force` starts the same view over
+// too (a search ended).
+const VIEWS = ["feed", "popular", "following", "bookmarks"];
+
 function switchView(kind, tag, { force = false } = {}) {
-  kind = kind === "popular" ? "popular" : "feed";
+  kind = VIEWS.includes(kind) ? kind : "feed";
   tag = kind === "feed" ? tag || null : null;
   if (!force && kind === viewKind && tag === tagFilter) {
     return;
@@ -391,12 +412,24 @@ function switchView(kind, tag, { force = false } = {}) {
   paintedCache = null;
   lastSeenId = 0;
   messages.clear();
+  followingIds = new Set();
+  followingCount = 0;
   resetSearch();
   resetPage();
 }
 
 // The plain feed — the one view the cached payload is a copy of
 const isPlainFeed = () => viewKind === "feed" && !tagFilter;
+
+// A list whose order is the server's alone (the ranking, the order moments
+// were kept): nothing lands on it live, and it pages through its own loader
+const isServerOrderedList = () =>
+  viewKind === "popular" || viewKind === "bookmarks";
+
+// A view that is the signed-in viewer's own: shown as a way in to log on
+// for everybody else, and never asked for
+const isPersonalView = () =>
+  viewKind === "following" || viewKind === "bookmarks";
 
 // A search off: its words, its count and the request it may still have out
 function resetSearch() {
@@ -411,30 +444,54 @@ function resetPage() {
   pageCursor = null;
   pageLoading = false;
   popularIds = [];
+  bookmarkOrder = [];
 }
 
 // Whether a stored moment belongs to what the list shows: a search lists the
 // moments whose text holds its words (the server matched the same way), a
-// tag view the moments carrying the tag, the plain feed every moment
+// tag view the moments carrying the tag, the following view the moments of
+// the people the viewer follows (a live event can be judged by that too),
+// the plain feed every moment
 const inView = (m) => {
   if (searchQuery) {
     return (m.message || "").toLowerCase().includes(searchQuery.toLowerCase());
   }
+  if (viewKind === "following") {
+    return followingIds.has(m.user?.id);
+  }
   return !tagFilter || (m.tags || []).includes(tagFilter);
 };
 
+// The list endpoint's query for the feed-shaped view on screen, with the
+// cursor asked for: a tag view adds its tag, the following view its feed
+function listQuery({ after = 0, before = 0 } = {}) {
+  const params = new URLSearchParams();
+  if (after > 0) {
+    params.set("after_id", after);
+  }
+  if (before > 0) {
+    params.set("before_id", before);
+  }
+  if (viewKind === "following") {
+    params.set("feed", "following");
+  }
+  if (tagFilter) {
+    params.set("tag", tagFilter);
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+}
+
 function loadMessages(afterId = 0) {
-  // a search and the ranking load their own first page (loadFirstPage)
-  if (searchQuery || viewKind === "popular") {
+  // a search and the server-ordered lists load their own first page
+  // (loadFirstPage)
+  if (searchQuery || isServerOrderedList()) {
     return Promise.resolve();
   }
   // the view this request belongs to (switchView): an answer that comes
   // back after the view changed answered the old one, and is dropped
   const seq = viewSeq;
-  let qs = afterId > 0 ? `?after_id=${afterId}` : "";
-  if (tagFilter) {
-    qs += (qs ? "&" : "?") + `tag=${encodeURIComponent(tagFilter)}`;
-  }
+  const qs = listQuery({ after: afterId });
   const fullLoad = afterId === 0 && isPlainFeed();
   return ajax(`/shoutbox/messages.json${qs}`)
     .then((payload) => {
@@ -442,6 +499,12 @@ function loadMessages(afterId = 0) {
         return;
       }
       viewer = payload.viewer || viewer;
+      // whose moments the following view lists — its first page says (the
+      // catch-up polls bring moments only)
+      if (afterId === 0 && viewKind === "following") {
+        followingIds = new Set(payload.following_ids || []);
+        followingCount = payload.following_count || 0;
+      }
       const fresh = payload.messages || [];
       // A catch-up poll with nothing to catch up on repaints nothing: the old
       // full rebuild re-created every image and jumped the page every minute
@@ -523,16 +586,55 @@ function loadMessages(afterId = 0) {
     });
 }
 
-// The first page of whatever the page shows
+// The first page of whatever the page shows. A personal view of a visitor
+// who is not signed in asks for nothing: the list says how to log on
 function loadFirstPage() {
+  if (isPersonalView() && viewer && !viewer.signed_in) {
+    loading = false;
+    loaded = true;
+    widgets.forEach((w) => w.refresh());
+    return;
+  }
   loading = true;
   if (searchQuery) {
     runSearch();
   } else if (viewKind === "popular") {
     loadPopularPage();
+  } else if (viewKind === "bookmarks") {
+    loadBookmarksPage();
   } else {
     loadMessages();
   }
+}
+
+// The first page of the bookmarks view's list: the viewer's own, in the
+// order they were kept. The rows go into the shared store like any others
+// (edits and deletions reach them the way they reach a feed row); the list
+// itself is bookmarkOrder, the server's `order`.
+function loadBookmarksPage() {
+  const seq = viewSeq;
+  return ajax("/shoutbox/messages.json?feed=bookmarks")
+    .then((payload) => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      loaded = true;
+      viewer = payload.viewer || viewer;
+      (payload.messages || []).forEach((m) => messages.set(m.id, m));
+      bookmarkOrder = payload.order || [];
+      moreAvailable = payload.more === true;
+      pageCursor = payload.before ?? null;
+      lastSeenId = Math.max(lastSeenId, maxId());
+      widgets.forEach((w) => w.refresh());
+    })
+    .catch(() => {
+      if (seq !== viewSeq) {
+        return;
+      }
+      loading = false;
+      widgets.forEach((w) => w.showError());
+    });
 }
 
 // The first page of the popular view's list: the ranking, best first. The
@@ -624,11 +726,9 @@ function loadOlder() {
       ? ajax(
           `/shoutbox/popular.json?offset=${pageCursor}&limit=${POPULAR_PAGE}`
         )
-      : ajax(
-          `/shoutbox/messages.json?before_id=${pageCursor}${
-            tagFilter ? `&tag=${encodeURIComponent(tagFilter)}` : ""
-          }`
-        );
+      : viewKind === "bookmarks"
+        ? ajax(`/shoutbox/messages.json?feed=bookmarks&before_id=${pageCursor}`)
+        : ajax(`/shoutbox/messages.json${listQuery({ before: pageCursor })}`);
   return request
     .then((payload) => {
       if (seq !== viewSeq) {
@@ -644,16 +744,28 @@ function loadOlder() {
       if (viewKind === "popular") {
         popularIds = popularIds.concat(fresh.map((m) => m.id));
       }
+      if (viewKind === "bookmarks") {
+        bookmarkOrder = bookmarkOrder.concat(payload.order || []);
+      }
       moreAvailable = payload.more === true;
       pageCursor =
         viewKind === "popular"
           ? (payload.next ?? null)
           : (payload.before ?? null);
       lastSeenId = Math.max(lastSeenId, maxId());
-      // under the rows on screen: the ranking in its order, the rest newest
-      // first (the pages come oldest first)
+      // under the rows on screen: the ranking and the bookmarks in their
+      // own order (the server's `order` — a kept reply is a row of its own
+      // here), the rest newest first (the pages come oldest first)
       widgets.forEach((w) =>
-        w.appendPage?.(viewKind === "popular" ? fresh : [...fresh].reverse())
+        w.appendPage?.(
+          viewKind === "bookmarks"
+            ? (payload.order || [])
+                .map((id) => messages.get(id))
+                .filter(Boolean)
+            : viewKind === "popular"
+              ? fresh
+              : [...fresh].reverse()
+        )
       );
     })
     .catch(() => {
@@ -691,11 +803,13 @@ function setSearch(q) {
 
 // Pull the feed before anything mounts (the initializer calls this while the
 // app is still booting on /shoutbox), so the round trip overlaps the boot
-// instead of following it. Must never be able to take the page down.
+// instead of following it. Must never be able to take the page down. The
+// plain feed's alone: a tag view and the tabbed views (?view=…) load when
+// the board mounts — a personal one has to know the visitor first.
 export function preloadShoutbox(appContainer) {
   try {
     const params = new URLSearchParams(window.location.search);
-    if (params.has("tag") || params.get("view") === "popular") {
+    if (params.has("tag") || params.has("view")) {
       return;
     }
     startShared({ appContainer });
@@ -747,6 +861,27 @@ function applyNewReply(m) {
   widgets.forEach((w) => w.insertReplyRow?.(m, { own: true }));
 }
 
+// A message as the live channel hands it out was serialized for whoever
+// acted on it — its author, on a create as on an edit — and so carries THAT
+// user's likes, bookmarks and rights (can_edit, can_delete). The viewer's
+// board keeps the viewer's own: what the store already knew of the moment
+// and, for one just arrived, neither a like nor a bookmark, plus the rights
+// a viewer has over somebody else's moment. (Without this, another person's
+// edit lit their heart and bookmark on every board that showed the moment.)
+function settleForViewer(m) {
+  if (!m || (m.user?.id != null && m.user?.id === viewer?.id)) {
+    return m;
+  }
+  const known = messages.get(m.id);
+  return {
+    ...m,
+    liked: known ? !!known.liked : false,
+    bookmarked: known ? !!known.bookmarked : false,
+    can_edit: false,
+    can_delete: !!(viewer && viewer.staff),
+  };
+}
+
 // The shared store's engine: the "/shoutbox" MessageBus subscription and the
 // 60s catch-up poll, plus (unless `load` is off) the first pull of the feed
 // list. A surface that fetches its own data — the detail page — passes
@@ -763,7 +898,7 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
       busStarted = true;
       messageBus.subscribe("/shoutbox", (data) => {
         if (data?.type === "created" && data.message) {
-          const m = data.message;
+          const m = settleForViewer(data.message);
           // whatever lands moves the ranking — own posts too, whose echo is
           // the only event the creator's page sees
           popularStaleSoon();
@@ -801,7 +936,7 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
             });
           }
         } else if (data?.type === "updated" && data.message) {
-          const m = data.message;
+          const m = settleForViewer(data.message);
           if (!messages.has(m.id)) {
             return;
           }
@@ -811,9 +946,14 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
         } else if (data?.type === "liked") {
           popularStaleSoon();
           const m = messages.get(data.id);
+          // the count is everybody's; the lit heart is the liker's alone —
+          // the channel is public, and every subscriber hears every like
+          const own = data.user_id != null && data.user_id === viewer?.id;
           if (m) {
             m.like_count = data.like_count;
-            m.liked = data.liked;
+            if (own) {
+              m.liked = data.liked;
+            }
           }
           widgets.forEach((w) => {
             const btn = w.els.list?.querySelector?.(
@@ -822,12 +962,12 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
             if (btn) {
               renderLikeBtn(
                 btn,
-                m || { like_count: data.like_count, liked: data.liked }
+                m || { like_count: data.like_count, liked: own && data.liked }
               );
             }
             // the detail parent card's read-only like count sits outside the
             // list — widgets that care re-render it themselves
-            w.onBusLike?.(data);
+            w.onBusLike?.({ ...data, own });
           });
         } else if (data?.type === "pinned") {
           const m = messages.get(data.id);
@@ -1495,10 +1635,10 @@ function renderInline(parent, text) {
 // ── widget ───────────────────────────────────────────────────────────────────
 
 // `tag` is the tag view to show (the page component hands over the route's
-// ?tag=); left out, a page reads it from the address itself.
-// `tag` is the tag view to show (the page component hands over the route's
-// ?tag=); left out, a page reads it from the address itself. `view` is
-// "popular" for the ranking view (/shoutbox?view=popular).
+// ?tag=); left out, a page reads it from the address itself. `view` is the
+// tabbed view's name for ?view=…: "popular" (the ranking), "following" (the
+// moments of the people the viewer follows), "bookmarks" (what the viewer
+// kept); anything else is the plain feed.
 export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   const widget = { rootEl, variant, els: {}, destroyed: false };
 
@@ -1508,7 +1648,7 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   let mount;
   if (variant === "page") {
     switchView(
-      view === "popular" ? "popular" : "feed",
+      VIEWS.includes(view) ? view : "feed",
       tag === undefined
         ? new URLSearchParams(window.location.search).get("tag") || null
         : tag || null
@@ -1540,9 +1680,10 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   }
   widget.mountEl = mount;
 
-  // ── narrow screens (< 64rem; the stylesheet shows these only there — on
-  // wider ones the sidebar holds the search, the tags and the Popular card)
-  // X's own header: the Latest / Popular tabs ──
+  // X's own header, on every width: the Latest / Popular / Following /
+  // Bookmarks tabs (until here only the narrow screens had them, so on the
+  // wider ones no view but the feed could be reached). The two personal ones
+  // are hidden again where there is nothing to show (syncTabs)
   if (variant === "page") {
     const tabs = el("nav", "shoutbox__tabs");
     tabs.setAttribute("aria-label", i18n("shoutbox.tabs_label"));
@@ -1554,6 +1695,20 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
         "shoutbox.tab_popular",
         "/shoutbox?view=popular",
         viewKind === "popular"
+      )
+    );
+    widget.els.tabFollowing = tabs.appendChild(
+      buildTab(
+        "shoutbox.tab_following",
+        "/shoutbox?view=following",
+        viewKind === "following"
+      )
+    );
+    tabs.appendChild(
+      buildTab(
+        "shoutbox.tab_bookmarks",
+        "/shoutbox?view=bookmarks",
+        viewKind === "bookmarks"
       )
     );
     widget.els.tabs = tabs;
@@ -1659,9 +1814,9 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
 
   widget.appendRow = (m, { isNew = false, forceScroll = false } = {}) => {
     // replies never render in the feed — the detail page owns them — and
-    // the ranking is the server's order: what lands later waits for the
-    // next visit
-    if (m.reply_to_id || viewKind === "popular" || !inView(m)) {
+    // the server-ordered lists (the ranking, the bookmarks) keep the order
+    // they were asked for: what lands later waits for the next visit
+    if (m.reply_to_id || isServerOrderedList() || !inView(m)) {
       return;
     }
     hideEmptyState(widget);
@@ -2020,6 +2175,17 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   renderRichText(text, esc(m.message), m.media, m.tags);
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
+  // a reply listed as a card of its own (the bookmarks view keeps replies
+  // too) says whom it answers, the way a deep reply does on the detail page
+  if (tag === "li" && m.reply_to_id && m.reply_to_username) {
+    body.appendChild(
+      el(
+        "div",
+        "shoutbox__reply-to",
+        i18n("shoutbox.replying_to", { username: m.reply_to_username })
+      )
+    );
+  }
   // clicking ANYWHERE on the card opens the per-message detail page — the
   // card already advertises this with cursor: pointer (memos/X affordance)
   li.addEventListener("click", (event) => onCardClick(event, li, m));
@@ -2028,7 +2194,7 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   main.appendChild(col);
   li.appendChild(main);
 
-  // foot: stats (comment / like / views / time)
+  // foot: stats (comment / like / bookmark / views / time)
   const foot = el("div", "shoutbox__foot jt-card__foot");
 
   const commentBtn = el(
@@ -2053,6 +2219,17 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   renderLikeBtn(likeBtn, m);
   likeBtn.addEventListener("click", () => toggleLike(widget, m, likeBtn));
   foot.appendChild(likeBtn);
+
+  // where the strip has the room for it (the stylesheet hides the slot on
+  // the narrow cards, whose menu has "Bookmark" all the same)
+  const bookmarkBtn = el(
+    "button",
+    "shoutbox__stat-btn jt-card__stat shoutbox__bookmark"
+  );
+  bookmarkBtn.type = "button";
+  renderBookmarkBtn(bookmarkBtn, m);
+  bookmarkBtn.addEventListener("click", () => toggleBookmark(m, bookmarkBtn));
+  foot.appendChild(bookmarkBtn);
 
   const views = el("span", "shoutbox__stat-btn jt-card__stat shoutbox__views");
   views.title = i18n("shoutbox.views", { n: m.views || 0 });
@@ -2229,6 +2406,65 @@ function toggleLike(widget, m, btn) {
     });
 }
 
+// Solid bookmark once kept — Discourse's own pair for the state (its
+// models/bookmark.js: "bookmark" kept, "far-bookmark" not) — and the button
+// reads as a toggle to assistive tech.
+function renderBookmarkBtn(btn, m) {
+  const kept = !!m.bookmarked;
+  btn.replaceChildren(statIcon(kept ? "bookmark" : "far-bookmark"));
+  btn.classList.toggle("is-bookmarked", kept);
+  btn.title = i18n(kept ? "shoutbox.unbookmark" : "shoutbox.bookmark");
+  btn.setAttribute("aria-label", btn.title);
+  btn.setAttribute("aria-pressed", String(kept));
+}
+
+// Keeps the moment for the viewer or lets it go (toggleLike's shape). From a
+// button, that button is redrawn; from the menu — no button — the rows
+// showing the moment are. In the bookmarks view a moment let go leaves the
+// list at once.
+function toggleBookmark(m, btn) {
+  if (!viewer?.signed_in) {
+    DiscourseURL.routeTo("/login");
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+  }
+  return ajax(`/shoutbox/messages/${m.id}/bookmark`, { type: "POST" })
+    .then((payload) => {
+      const kept = payload.bookmarked === true;
+      const msg = messages.get(m.id);
+      if (msg) {
+        msg.bookmarked = kept;
+      }
+      const settled = msg || { ...m, bookmarked: kept };
+      // every surface's own copy of the moment learns the state (the detail
+      // page keeps one outside the store)
+      widgets.forEach((w) => w.onBookmark?.(settled));
+      if (btn?.isConnected) {
+        renderBookmarkBtn(btn, settled);
+      } else {
+        widgets.forEach((w) => {
+          if (msg) {
+            w.updateRow?.(msg);
+          } else {
+            w.repaintBookmark?.(settled);
+          }
+        });
+      }
+      if (!kept && viewKind === "bookmarks") {
+        bookmarkOrder = bookmarkOrder.filter((id) => id !== m.id);
+        widgets.forEach((w) => w.removeRow?.(m.id));
+      }
+    })
+    .catch((err) => reportError(err))
+    .finally(() => {
+      if (btn) {
+        btn.disabled = false;
+      }
+    });
+}
+
 // Delete behind Discourse's own confirmation; the live "deleted" event then
 // removes the row on every mounted surface.
 function deleteMessage(m, { onDone } = {}) {
@@ -2325,6 +2561,10 @@ function rowMenuItems(m, { permalink, onEdit, onDelete, onPin } = {}) {
       onPick: () => (onPin ? onPin() : togglePin(m)),
     });
   }
+  items.push({
+    label: i18n(m.bookmarked ? "shoutbox.unbookmark" : "shoutbox.bookmark"),
+    onPick: () => toggleBookmark(m),
+  });
   // the system's share sheet where there is one; the link itself everywhere
   if (hasShareSheet()) {
     items.push({
@@ -3108,10 +3348,23 @@ function buildFollowButton(user) {
       .catch((err) => reportError(err, "shoutbox.follow_failed"))
       .finally(() => {
         followBusy.delete(user.username);
-        widgets.forEach(renderSide);
+        repaintFollowSurfaces();
       });
   });
   return btn;
+}
+
+// Every place with follow buttons shows the state the server last confirmed:
+// the side column's cards, and the people to follow of an empty Following
+// view (that list is the list's own empty state, drawn again whole)
+function repaintFollowSurfaces() {
+  widgets.forEach((w) => {
+    renderSide(w);
+    if (w.els.list?.querySelector(".shoutbox__msg--state .shoutbox__people")) {
+      hideEmptyState(w);
+      showEmptyState(w);
+    }
+  });
 }
 
 // Renders the X-style pending-image grid, shared by every compose surface
@@ -3974,8 +4227,7 @@ function buildSearchBox(widget) {
   return box;
 }
 
-// One of the narrow screens' tabs: a link to its view, marked as the one
-// shown
+// One of the board's tabs: a link to its view, marked as the one shown
 function buildTab(labelKey, href, active) {
   const tab = makeLink(href, "shoutbox__tab");
   tab.textContent = i18n(labelKey);
@@ -3986,17 +4238,30 @@ function buildTab(labelKey, href, active) {
   return tab;
 }
 
+// The Following tab is offered only while people can follow each other
+// here: the viewer payload says whether the follow plugin is on
+// (follow_enabled), and the tab goes as soon as it says no
+function syncTabs() {
+  if (viewer?.follow_enabled === false) {
+    widgets.forEach((w) => {
+      if (w.els.tabFollowing) {
+        w.els.tabFollowing.hidden = true;
+      }
+    });
+  }
+}
+
 // How far the page has to move, one way, before the tabs take it as a
 // direction: a finger settling or a scroll bounce moves a few pixels both
 // ways and must not flip them
 const TAB_SCROLL_SLACK = 6;
 
-// X's rule for its header, for the narrow screens' tabs (the stylesheet
-// shows them only there, and slides them up and away while they carry
-// `is-hidden`): scrolling on down the page takes them out of the way, any
-// way back up brings them back. Only once they are stuck under the site
-// header — at the top of the page they still scroll with it, shown. The
-// page is the window's scroll. Returns the way to stop watching.
+// X's rule for its header, for the board's tabs (the stylesheet slides them
+// up and away while they carry `is-hidden`): scrolling on down the page
+// takes them out of the way, any way back up brings them back. Only once
+// they are stuck under the site header — at the top of the page they still
+// scroll with it, shown. The page is the window's scroll. Returns the way to
+// stop watching.
 function watchTabScroll(widget) {
   const tabs = widget.els.tabs;
   // where the page was when the movement being measured began
@@ -4011,12 +4276,12 @@ function watchTabScroll(widget) {
     return tabs.parentElement.getBoundingClientRect().top <= line + 1;
   };
 
-  // X's tabs are the site header's second row: the board moves up by the
-  // space the page leaves between the header and its first block (the
-  // stylesheet spends it on the narrow screens only — where the tabs are
-  // not shown the board keeps that space). Measured from the board's own
-  // host, which is in the page by now — the tabs are not yet. That space is
-  // the theme's and differs per screen, so it is read, not assumed
+  // X's tabs are the site header's second row: on the narrow screens the
+  // board moves up by the space the page leaves between the header and its
+  // first block (the stylesheet spends it there only — the wide layouts
+  // keep that space above the tabs). Measured from the board's own host,
+  // which is in the page by now — the tabs are not yet. That space is the
+  // theme's and differs per screen, so it is read, not assumed
   const lift = () => {
     const outlet = widget.rootEl.closest("#main-outlet");
     if (!outlet) {
@@ -4029,7 +4294,7 @@ function watchTabScroll(widget) {
   window.addEventListener("resize", lift, { passive: true });
 
   widget.tabsOnScroll = () => {
-    // the wider layouts have no tabs on screen — nothing to decide
+    // hidden away for good (a board without them): nothing to decide
     if (!tabs.getClientRects().length) {
       return;
     }
@@ -4166,15 +4431,125 @@ function maybeLoadMore(widget) {
 }
 
 // The list has nothing to show once the view landed: the feed's own
-// "nothing yet" (a search's note above the empty list says it found nothing).
+// "nothing yet" (a search's note above the empty list says it found nothing);
+// the personal views say more — buildEmptyState.
 function showEmptyState(widget) {
   if (!widget.els.list || widget.els.list.querySelector(".shoutbox__msg")) {
     return;
   }
-  widget.els.list.insertBefore(
-    el("li", "shoutbox__msg", i18n("shoutbox.empty")),
-    widget.els.sentinel || null
+  widget.els.list.insertBefore(buildEmptyState(), widget.els.sentinel || null);
+}
+
+// What an empty personal view says. A visitor who is not signed in gets the
+// way in (X's Following tab does the same); an empty bookmarks view says how
+// to keep a moment; a following view with nobody followed offers three people
+// to start with.
+function buildEmptyState() {
+  const li = el("li", "shoutbox__msg shoutbox__msg--state");
+  const line = (key) =>
+    li.appendChild(el("div", "shoutbox__msg-text", i18n(key)));
+  if (!isPersonalView()) {
+    li.appendChild(el("div", "shoutbox__msg-text", i18n("shoutbox.empty")));
+    return li;
+  }
+  if (viewer && !viewer.signed_in) {
+    line(
+      viewKind === "following"
+        ? "shoutbox.signin_following"
+        : "shoutbox.signin_bookmarks"
+    );
+    const login = makeLink("/login", "btn btn-primary shoutbox__msg-action");
+    login.textContent = i18n("shoutbox.log_in");
+    li.appendChild(login);
+    return li;
+  }
+  if (viewKind === "bookmarks") {
+    line("shoutbox.empty_bookmarks");
+    return li;
+  }
+  if (followingCount > 0) {
+    line("shoutbox.empty_following");
+    return li;
+  }
+  line("shoutbox.empty_following_none");
+  appendPeopleToFollow(li);
+  return li;
+}
+
+// Three people to start following, taken from what is hot right now — the
+// sidebar "Popular" card's data, asked for once more if it has not landed
+// (the empty state is drawn again when it has). Each row is the suggested
+// members card's: picture, name, the follow button. The way to the members
+// directory is there whatever the ranking holds.
+function appendPeopleToFollow(li) {
+  const list = el("div", "shoutbox__people");
+  const seen = new Set([viewer?.username?.toLowerCase()]);
+  const people = [];
+  for (const m of popular) {
+    const user = m.user;
+    const name = user?.username?.toLowerCase();
+    if (!name || seen.has(name) || user.id === viewer?.id) {
+      continue;
+    }
+    seen.add(name);
+    const row = el("div", "shoutbox-side__row");
+    if (user.avatar_template) {
+      const img = el("img");
+      img.src = user.avatar_template.replace("{size}", "48");
+      img.alt = "";
+      row.appendChild(img);
+    }
+    const a = makeLink(`/u/${esc(name)}`, "shoutbox-side__name");
+    a.textContent = esc(user.name || user.username);
+    row.appendChild(a);
+    row.appendChild(buildFollowButton(user));
+    list.appendChild(row);
+    people.push(user);
+    if (people.length === 3) {
+      break;
+    }
+  }
+  const more = makeLink("/u", "shoutbox-side__more");
+  more.textContent = i18n("shoutbox.find_people");
+  list.appendChild(more);
+  li.appendChild(list);
+  if (people.length === 0 && !popularLoaded) {
+    loadPopular().then(() => {
+      widgets.forEach((w) => {
+        if (w.els.list?.querySelector(".shoutbox__msg--state")) {
+          hideEmptyState(w);
+          showEmptyState(w);
+        }
+      });
+    });
+  }
+  // whether these are followed already is the server's word (user-cards
+  // carries is_followed), asked once per person — the sidebar's own lookup
+  // covers its card's people only
+  if (!viewer?.signed_in) {
+    return;
+  }
+  const unknown = people.filter(
+    (user) => !followState.has(user.username) && !followAsked.has(user.username)
   );
+  unknown.forEach((user) => followAsked.add(user.username));
+  if (unknown.length === 0) {
+    return;
+  }
+  const ids = unknown
+    .map((user) => user.id)
+    .filter(Boolean)
+    .join(",");
+  if (ids) {
+    ajax(`/user-cards.json?user_ids=${ids}`)
+      .then((data) => {
+        (data.users || []).forEach((u) =>
+          followState.set(u.username, !!u.is_followed)
+        );
+        repaintFollowSurfaces();
+      })
+      .catch(() => {});
+  }
 }
 
 function showEmptyStateIfNeeded(widget) {
@@ -4427,17 +4802,29 @@ const canSend = (text, pending) =>
 
 function renderFoot(widget) {
   const foot = widget.els.foot;
+  syncTabs();
+
+  // The bookmarks view has no composer — X's bookmarks page has none: what
+  // is kept is read, not written. (A draft typed elsewhere keeps: it is
+  // saved as typed and comes back with the next composer.)
+  const noComposer = viewKind === "bookmarks";
 
   // Rebuilding the composer on every poll would wipe drafts mid-typing — only
   // rebuild when the viewer's capabilities actually change.
   const sig = viewer
-    ? `${viewer.signed_in}|${viewer.can_post}|${viewer.max_length}`
+    ? `${noComposer}|${viewer.signed_in}|${viewer.can_post}|${viewer.max_length}`
     : "";
   if (widget.els.footSig === sig) {
     return;
   }
   widget.els.footSig = sig;
   foot.replaceChildren();
+  foot.classList.toggle("is-empty", noComposer);
+  if (noComposer) {
+    widget.els.composer = null;
+    widget.els.sendBtn = null;
+    return;
+  }
 
   if (viewer && !viewer.signed_in) {
     const prompt = el("a", "shoutbox__login");
@@ -5105,9 +5492,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
       parent.appendChild(dm);
     }
 
-    // X-style stats strip: comment (opens the reply modal), like, views,
-    // then the publish time — matching the feed card's stat order. The two
-    // interactive ones are the feed's own stat buttons
+    // X-style stats strip: comment (opens the reply modal), like, bookmark,
+    // views, then the publish time — matching the feed card's stat order.
+    // The three interactive ones are the feed's own stat buttons
     const stats = el("div", "shoutbox-detail__stats");
     const stat = (icon, n, title) => {
       const s = el("span", "shoutbox-detail__stat");
@@ -5137,6 +5524,15 @@ export function mountShoutboxDetail(rootEl, { id }) {
     renderLikeBtn(likeBtn, m);
     likeBtn.addEventListener("click", () => toggleLike(widget, m, likeBtn));
     stats.appendChild(likeBtn);
+    // bookmark — always on this strip, which has the room
+    const keepBtn = el(
+      "button",
+      "shoutbox-detail__stat shoutbox__stat-btn shoutbox__bookmark"
+    );
+    keepBtn.type = "button";
+    renderBookmarkBtn(keepBtn, m);
+    keepBtn.addEventListener("click", () => toggleBookmark(m, keepBtn));
+    stats.appendChild(keepBtn);
     stats.appendChild(
       stat("far-eye", m.views, i18n("shoutbox.views", { n: m.views || 0 }))
     );
@@ -5349,7 +5745,9 @@ export function mountShoutboxDetail(rootEl, { id }) {
         toggleLabels.get(dead.reply_to_id)?.();
       }
     },
-    // the parent card's like count lives outside the list — re-render it
+    // the parent card's like count lives outside the list — re-render it.
+    // The lit heart is the liker's alone (the bus handler says whose it was:
+    // `own`); everybody else gets the count and keeps their own heart
     onBusLike: (data) => {
       if (state.destroyed || data.id !== Number(id) || !current) {
         return;
@@ -5359,11 +5757,28 @@ export function mountShoutboxDetail(rootEl, { id }) {
       const refocus =
         parent.querySelector(".shoutbox__like") === document.activeElement;
       current.like_count = data.like_count;
-      current.liked = data.liked;
+      if (data.own) {
+        current.liked = data.liked;
+      }
       renderParent();
       if (refocus) {
         parent.querySelector(".shoutbox__like")?.focus();
       }
+    },
+    // the parent's own copy of the moment learns a bookmark toggle; the
+    // button itself is redrawn by the caller when the click came from it,
+    // and the whole card is when it came from the menu
+    onBookmark: (m) => {
+      if (state.destroyed || m.id !== Number(id) || !current) {
+        return;
+      }
+      current.bookmarked = m.bookmarked;
+    },
+    repaintBookmark: () => {
+      if (state.destroyed || !current) {
+        return;
+      }
+      renderParent();
     },
     showError: () => {},
   };

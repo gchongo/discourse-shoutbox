@@ -10,6 +10,7 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
              :can_edit,
              :like_count,
              :liked,
+             :bookmarked,
              :edited,
              :pinned,
              :views,
@@ -53,6 +54,21 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
     end
 
     object.shoutbox_likes.exists?(user_id: scope.user.id)
+  end
+
+  # Whether the viewer kept this message, asked the way `liked` is — once for
+  # the whole list (`bookmarked_ids`), or for the one message. It is the
+  # viewer's alone: nothing publishes it, so the client never learns it from
+  # anybody else's action.
+  def bookmarked
+    return false if scope.blank? || scope.user.blank?
+
+    bookmarked_ids = options[:bookmarked_ids]
+    if bookmarked_ids
+      return bookmarked_ids.include?(object.id)
+    end
+
+    object.shoutbox_bookmarks.exists?(user_id: scope.user.id)
   end
 
   def edited

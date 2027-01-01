@@ -39,6 +39,8 @@ register_asset "stylesheets/common/shoutbox.scss"
   chart-column
   share
   user
+  bookmark
+  far-bookmark
 ].each { |name| register_svg_icon(name) }
 
 module ::DiscourseShoutbox
@@ -92,6 +94,15 @@ module ::DiscourseShoutbox
   def self.enabled?
     SiteSetting.shoutbox_enabled
   end
+
+  # Whether people can follow each other here: the follow plugin is installed
+  # and switched on. The Following view is that plugin's table's to answer
+  # (user_followers), so the board offers the view only while this is true.
+  def self.follow_available?
+    defined?(UserFollower) &&
+      SiteSetting.respond_to?(:discourse_follow_enabled) &&
+      SiteSetting.discourse_follow_enabled
+  end
 end
 
 after_initialize do
@@ -113,9 +124,11 @@ after_initialize do
   end
 
   # A deleted user's moments go with them, whole threads included
-  # (ShoutboxMessage.remove_user_content!)
+  # (ShoutboxMessage.remove_user_content!), and so does what they left on
+  # other people's moments — likes, bookmarks (remove_user_marks!)
   DiscourseEvent.on(:user_destroyed) do |user|
     ShoutboxMessage.remove_user_content!(user.id)
+    ShoutboxMessage.remove_user_marks!(user.id)
   end
 
   # Paths are relative to this plugin.rb (require_relative "…/app/..." with a
@@ -123,6 +136,7 @@ after_initialize do
   %w[
     app/models/shoutbox_message
     app/models/shoutbox_like
+    app/models/shoutbox_bookmark
     app/serializers/shoutbox_message_serializer
     app/controllers/discourse_shoutbox/shoutbox_messages_controller
   ].each { |path| require_relative path }
@@ -147,6 +161,9 @@ after_initialize do
       # and a crawler the moment itself.
       get "/m/:id" => "shoutbox_messages#page",
           constraints: { id: /\d+/ }
+      # the board itself, a page at a time — and the viewer's two personal
+      # feeds through the same route (?feed=following: the moments of the
+      # people they follow; ?feed=bookmarks: what they kept)
       get "/messages" => "shoutbox_messages#index", defaults: { format: :json }
       # the sidebar's "Popular" card and the Popular view: the hottest
       # moments, best first, a page at a time
@@ -159,6 +176,9 @@ after_initialize do
       put "/messages/:id" => "shoutbox_messages#update", defaults: { format: :json }
       post "/messages/:id/like" => "shoutbox_messages#like", defaults: { format: :json }
       post "/messages/:id/pin" => "shoutbox_messages#pin", defaults: { format: :json }
+      # keeps a moment for the viewer, or lets it go
+      post "/messages/:id/bookmark" => "shoutbox_messages#bookmark",
+           defaults: { format: :json }
       post "/messages/:id/view" => "shoutbox_messages#view", defaults: { format: :json }
       # a moment counts as seen once its card is on screen; the boards report
       # a whole screenful at a time (ids[]). The per-id form is the older

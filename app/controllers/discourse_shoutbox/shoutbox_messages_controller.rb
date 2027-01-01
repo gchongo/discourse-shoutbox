@@ -5,13 +5,18 @@ module DiscourseShoutbox
     requires_plugin "discourse-shoutbox"
 
     before_action :ensure_shoutbox_enabled
-    before_action :ensure_logged_in, only: %i[create update destroy like pin upload]
+    before_action :ensure_logged_in,
+                  only: %i[create update destroy like pin upload bookmark]
     # a moment's page is asked for as a page (no XHR header): check_xhr would
     # turn the request into the bare shell before the action ran
     skip_before_action :check_xhr, only: %i[page]
 
     # how many of the hottest moments the sidebar card gets to page through
     POPULAR_DISPLAYED = 20
+
+    # The board's personal feeds (?feed=…), each the signed-in viewer's own:
+    # the moments of the people they follow, and what they kept
+    FEEDS = %w[following bookmarks].index_by(&:itself).freeze
 
     # HTML requests (GET /shoutbox) serve the Ember app shell — the frontend
     # route-map turns the URL into the full-page board. JSON requests get data.
@@ -120,23 +125,34 @@ module DiscourseShoutbox
 
     # GET /shoutbox/messages.json — the board, a page at a time.
     #
-    #   (no cursor)     the first page: the pinned moments ahead of the
-    #                   newest others, each with its direct replies
-    #   ?before_id=N    the page after: the moments older than the cursor
-    #                   the page before ended with (`before`)
-    #   ?after_id=N     what landed after N (the live catch-up poll)
-    #   ?tag=name       only the moments carrying that tag
+    #   (no cursor)       the first page: the pinned moments ahead of the
+    #                     newest others, each with its direct replies
+    #   ?before_id=N      the page after: the moments older than the cursor
+    #                     the page before ended with (`before`)
+    #   ?after_id=N       what landed after N (the live catch-up poll)
+    #   ?tag=name         only the moments carrying that tag
+    #   ?feed=following   only the moments of the people the viewer follows —
+    #                     and the viewer's own, as on X; signed-in only
+    #   ?feed=bookmarks   the viewer's bookmarks, newest kept first (its own
+    #                     shape: bookmarks_payload); signed-in only
     #
     # `more` says whether another page follows; `before` is the cursor to
     # ask for it with.
     def list
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
+      @feed = FEEDS[params[:feed].to_s]
+      # a personal feed is the signed-in viewer's alone
+      ensure_logged_in if @feed
+      return render json: bookmarks_payload if @feed == "bookmarks"
+
       # stored tag names are the lower-cased hashtags
       @tag_filter = params[:tag].to_s.presence&.downcase
 
       base =
-        if @tag_filter
+        if @feed == "following"
+          ShoutboxMessage.where(user_id: followed_ids(current_user))
+        elsif @tag_filter
           ShoutboxMessage.where("? = ANY (tags)", @tag_filter)
         else
           ShoutboxMessage.all
@@ -174,6 +190,12 @@ module DiscourseShoutbox
       unless after_id.positive?
         payload[:more] = more
         payload[:before] = cursor
+        if @feed == "following"
+          # whose moments the view lists (the viewer's own included), so the
+          # live events on the client can tell what belongs in it
+          payload[:following_ids] = followed_ids(current_user)
+          payload[:following_count] = follow_count(current_user)
+        end
       end
       # a tag view also learns which site tag it is showing
       payload[:tag] = site_tag(@tag_filter) if @tag_filter
@@ -360,12 +382,39 @@ module DiscourseShoutbox
           id: message.id,
           like_count: message.like_count,
           liked: liked,
+          # whose like it was: the channel is public, and the lit heart is
+          # the liker's alone — every other board takes the count only
+          user_id: current_user.id,
         },
       )
       if liked
         DiscourseShoutbox.notify!(message.user, :shoutbox_like, current_user, message)
       end
       render json: { like_count: message.like_count, liked: liked }
+    end
+
+    # POST /shoutbox/messages/:id/bookmark — keeps the moment for the viewer,
+    # or lets it go if it was kept: { bookmarked }. Private, so nothing is
+    # published and nobody is told. A second request racing the first finds
+    # the row the first one wrote and answers from there.
+    def bookmark
+      message = ShoutboxMessage.find_by(id: params[:id])
+      raise Discourse::NotFound unless message
+
+      bookmark = ShoutboxBookmark.find_by(user: current_user, shoutbox_message: message)
+      if bookmark
+        bookmark.destroy
+        bookmarked = false
+      else
+        begin
+          ShoutboxBookmark.create!(user: current_user, shoutbox_message: message)
+        rescue ActiveRecord::RecordNotUnique
+          nil
+        end
+        bookmarked = true
+      end
+
+      render json: { bookmarked: bookmarked }
     end
 
     def pin
@@ -480,6 +529,68 @@ module DiscourseShoutbox
         .to_a
     end
 
+    # The viewer's bookmarks page. `order` names the moments that ARE the
+    # list, in the order they were kept (newest first); the messages are
+    # those and the direct replies under them, the way the board's pages
+    # carry them (the reply dialog reads them from the store). `before` is a
+    # bookmark row's id — the client hands it back untouched. The catch-up
+    # poll is answered with nothing: no moment lands on this list unasked.
+    def bookmarks_payload
+      after = params[:after_id].to_i
+      before = params[:before_id].to_i
+      kept, more, cursor = bookmarks_page(before: before.positive? ? before : nil)
+      messages = after.positive? ? [] : (kept + replies_under(kept)).uniq(&:id)
+
+      payload = { messages: serialize_messages(messages), viewer: viewer_payload }
+      unless after.positive?
+        payload[:more] = more
+        payload[:before] = cursor
+        payload[:order] = kept.map(&:id)
+      end
+      payload
+    end
+
+    # One page of the viewer's bookmarks, newest kept first — a reply can be
+    # kept as well as a moment, so both are here: [moments, more, cursor].
+    # `cursor` is the oldest bookmark on the page (its own row's id) and nil
+    # on a page that holds none, which is then also the last. With `before`
+    # the page is the one after that cursor. One row over the page size is
+    # read, to know whether a next one is there.
+    def bookmarks_page(before: nil)
+      marks = ShoutboxBookmark.where(user: current_user)
+      marks = marks.where("id < ?", before) if before
+      page = SiteSetting.shoutbox_messages_displayed
+      marks = marks.order(id: :desc).limit(page + 1).to_a
+      more = marks.size > page
+      marks = marks.first(page)
+
+      moments =
+        ShoutboxMessage
+          .where(id: marks.map(&:shoutbox_message_id))
+          .includes(ShoutboxMessage::LOAD_WITH)
+          .index_by(&:id)
+
+      # in the order they were kept (a moment removed since left no row)
+      [marks.filter_map { |mark| moments[mark.shoutbox_message_id] }, more, marks.last&.id]
+    end
+
+    # The users the viewer follows — the follow plugin's table (user_followers:
+    # user_id is the one followed, follower_id the one following) — and the
+    # viewer themself, as X's Following timeline does. Empty without the
+    # plugin, which leaves the view empty rather than missing.
+    def followed_ids(user)
+      return [user.id] unless DiscourseShoutbox.follow_available?
+
+      UserFollower.where(follower_id: user.id).pluck(:user_id) << user.id
+    end
+
+    # How many people the viewer follows (themself not counted)
+    def follow_count(user)
+      return 0 unless DiscourseShoutbox.follow_available?
+
+      UserFollower.where(follower_id: user.id).count
+    end
+
     def ensure_shoutbox_enabled
       raise Discourse::InvalidAccess unless DiscourseShoutbox.enabled?
     end
@@ -516,12 +627,15 @@ module DiscourseShoutbox
 
     def viewer_payload
       {
+        id: current_user&.id,
         signed_in: current_user.present?,
         can_post: current_user.present? && guardian.can_post_shoutbox?,
         max_length: SiteSetting.shoutbox_max_length,
         avatar_template: current_user&.avatar_template,
         username: current_user&.username,
         staff: current_user&.staff? || false,
+        # whether the Following view has anything to draw on
+        follow_enabled: DiscourseShoutbox.follow_available?,
       }
     end
 
@@ -534,6 +648,7 @@ module DiscourseShoutbox
         end
       media = upload_media(list)
       liked_ids = liked_ids_for(list)
+      bookmarked_ids = bookmarked_ids_for(list)
       result =
         list.map do |record|
           ShoutboxMessageSerializer.new(
@@ -542,6 +657,7 @@ module DiscourseShoutbox
             root: false,
             media: media[record.id] || {},
             liked_ids: liked_ids,
+            bookmarked_ids: bookmarked_ids,
           ).as_json
         end
       if records.is_a?(Array) || records.is_a?(ActiveRecord::Relation)
@@ -560,6 +676,17 @@ module DiscourseShoutbox
       end
 
       ShoutboxLike
+        .where(user: current_user, shoutbox_message_id: records.map(&:id))
+        .pluck(:shoutbox_message_id)
+    end
+
+    # The same for the viewer's bookmarks
+    def bookmarked_ids_for(records)
+      if current_user.blank? || records.empty?
+        return []
+      end
+
+      ShoutboxBookmark
         .where(user: current_user, shoutbox_message_id: records.map(&:id))
         .pluck(:shoutbox_message_id)
     end
