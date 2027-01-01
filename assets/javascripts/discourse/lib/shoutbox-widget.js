@@ -129,6 +129,13 @@ let bookmarkOrder = [];
 let followingIds = new Set();
 // how many people the viewer follows — none, and the view says how to start
 let followingCount = 0;
+// one user's page (/shoutbox/u/:username): whose, as the address spells it
+// in lower case; who they are and how many moments they have once the page's
+// first page said so; and whether the server knows no such user
+let userFilter = null;
+let profileUser = null;
+let userTotal = 0;
+let userMissing = false;
 // typing stops, then the server is asked
 const SEARCH_DEBOUNCE_MS = 300;
 // the sidebar's "Popular" card: the hottest moments, best first, straight
@@ -397,14 +404,26 @@ function handlePermalink() {
 // too (a search ended).
 const VIEWS = ["feed", "popular", "following", "bookmarks"];
 
-function switchView(kind, tag, { force = false } = {}) {
-  kind = VIEWS.includes(kind) ? kind : "feed";
+function switchView(kind, tag, { force = false, user = null } = {}) {
+  // a user's page (/shoutbox/u/:name) is a view of its own, named by the
+  // user rather than by a ?view= word
+  kind =
+    kind === "user" && user ? "user" : VIEWS.includes(kind) ? kind : "feed";
   tag = kind === "feed" ? tag || null : null;
-  if (!force && kind === viewKind && tag === tagFilter) {
+  if (
+    !force &&
+    kind === viewKind &&
+    tag === tagFilter &&
+    (kind !== "user" || user === userFilter)
+  ) {
     return;
   }
   viewKind = kind;
   tagFilter = tag;
+  userFilter = kind === "user" ? user : null;
+  profileUser = null;
+  userTotal = 0;
+  userMissing = false;
   siteTagInfo = null;
   viewSeq += 1;
   loaded = false;
@@ -450,9 +469,13 @@ function resetPage() {
 // Whether a stored moment belongs to what the list shows: a search lists the
 // moments whose text holds its words (the server matched the same way), a
 // tag view the moments carrying the tag, the following view the moments of
-// the people the viewer follows (a live event can be judged by that too),
-// the plain feed every moment
+// the people the viewer follows, a user's page that user's (a live event can
+// be judged by those too), the plain feed every moment
 const inView = (m) => {
+  // a user's page holds that user's moments alone — under a search too
+  if (viewKind === "user" && m.user?.username?.toLowerCase() !== userFilter) {
+    return false;
+  }
   if (searchQuery) {
     return (m.message || "").toLowerCase().includes(searchQuery.toLowerCase());
   }
@@ -463,7 +486,8 @@ const inView = (m) => {
 };
 
 // The list endpoint's query for the feed-shaped view on screen, with the
-// cursor asked for: a tag view adds its tag, the following view its feed
+// cursor asked for: a tag view adds its tag, the following view its feed,
+// a user's page its user
 function listQuery({ after = 0, before = 0 } = {}) {
   const params = new URLSearchParams();
   if (after > 0) {
@@ -474,6 +498,9 @@ function listQuery({ after = 0, before = 0 } = {}) {
   }
   if (viewKind === "following") {
     params.set("feed", "following");
+  }
+  if (viewKind === "user") {
+    params.set("username", userFilter);
   }
   if (tagFilter) {
     params.set("tag", tagFilter);
@@ -504,6 +531,12 @@ function loadMessages(afterId = 0) {
       if (afterId === 0 && viewKind === "following") {
         followingIds = new Set(payload.following_ids || []);
         followingCount = payload.following_count || 0;
+      }
+      // who a user's page is for, and how many moments they have — its first
+      // page says (the catch-up polls bring moments only)
+      if (afterId === 0 && viewKind === "user") {
+        profileUser = payload.profile_user || null;
+        userTotal = payload.total || 0;
       }
       const fresh = payload.messages || [];
       // A catch-up poll with nothing to catch up on repaints nothing: the old
@@ -567,9 +600,11 @@ function loadMessages(afterId = 0) {
       );
       if (afterId === 0) {
         // a tag view learns which site tag it is showing (the catch-up
-        // polls bring moments only, and never touch the tag's card)
+        // polls bring moments only, and never touch the tag's card), a
+        // user's page who it is for
         siteTagInfo = tagFilter ? payload.tag || null : null;
         widgets.forEach(fillTagView);
+        widgets.forEach(fillUserHead);
         handlePermalink();
       }
     })
@@ -581,7 +616,14 @@ function loadMessages(afterId = 0) {
       loading = false;
       // a feed painted from the cache stays on screen — stale beats "failed"
       if (e?.jqXHR?.status !== 403 && !paintedCache) {
-        widgets.forEach((w) => w.showError());
+        if (viewKind === "user" && e?.jqXHR?.status === 404) {
+          // no such user: said in the list, where the page would be
+          userMissing = true;
+          loaded = true;
+          widgets.forEach((w) => w.refresh());
+        } else {
+          widgets.forEach((w) => w.showError());
+        }
       }
     });
 }
@@ -666,6 +708,15 @@ function loadPopularPage() {
     });
 }
 
+// The search endpoint's address for the words on screen. On a user's page the
+// search stays within that user's moments, the way a search on an X profile
+// does; every other view searches the whole board.
+function searchUrl(suffix) {
+  const user =
+    viewKind === "user" ? `&username=${encodeURIComponent(userFilter)}` : "";
+  return `/shoutbox/search.json?q=${encodeURIComponent(searchQuery)}${user}${suffix}`;
+}
+
 // The first page of a search. The store becomes the results' — a search
 // starts its own view over, the way another tag does — so it is asked with
 // no cursor, and paged after that by loadOlder.
@@ -682,7 +733,7 @@ function runSearch() {
   messages.clear();
   resetPage();
   loading = true;
-  return ajax(`/shoutbox/search.json?q=${encodeURIComponent(q)}`)
+  return ajax(searchUrl(""))
     .then((payload) => {
       if (seq !== viewSeq) {
         return;
@@ -719,9 +770,7 @@ function loadOlder() {
   pageLoading = true;
   widgets.forEach((w) => w.setPageState?.("loading"));
   const request = searchQuery
-    ? ajax(
-        `/shoutbox/search.json?q=${encodeURIComponent(searchQuery)}&before_id=${pageCursor}`
-      )
+    ? ajax(searchUrl(`&before_id=${pageCursor}`))
     : viewKind === "popular"
       ? ajax(
           `/shoutbox/popular.json?offset=${pageCursor}&limit=${POPULAR_PAGE}`
@@ -791,7 +840,9 @@ function setSearch(q) {
   searchTotal = 0;
   widgets.forEach((w) => w.syncSearch?.());
   if (!q) {
-    switchView(viewKind, tagFilter, { force: true });
+    // a user's page names its user again: without it the view would be read
+    // as the plain feed
+    switchView(viewKind, tagFilter, { force: true, user: userFilter });
     widgets.forEach((w) => w.showLoading?.());
     widgets.forEach((w) => w.resetScroll?.());
     startShared();
@@ -805,11 +856,16 @@ function setSearch(q) {
 // app is still booting on /shoutbox), so the round trip overlaps the boot
 // instead of following it. Must never be able to take the page down. The
 // plain feed's alone: a tag view and the tabbed views (?view=…) load when
-// the board mounts — a personal one has to know the visitor first.
+// the board mounts — a personal one has to know the visitor first — and a
+// user's page (/shoutbox/u/…) is never the feed.
 export function preloadShoutbox(appContainer) {
   try {
     const params = new URLSearchParams(window.location.search);
-    if (params.has("tag") || params.has("view")) {
+    if (
+      params.has("tag") ||
+      params.has("view") ||
+      /\/shoutbox\/u\//.test(window.location.pathname)
+    ) {
       return;
     }
     startShared({ appContainer });
@@ -928,6 +984,17 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
             }
             messages.set(m.id, m);
             lastSeenId = Math.max(lastSeenId, m.id);
+            // a user's page counts what it lists: their moment landing live
+            // is one more (the count is the first page's, and stays its own
+            // until the page asks again)
+            if (
+              viewKind === "user" &&
+              !m.reply_to_id &&
+              m.user?.username?.toLowerCase() === userFilter
+            ) {
+              userTotal += 1;
+              widgets.forEach(fillUserHead);
+            }
             widgets.forEach((w) => {
               w.insertReplyRow?.(m);
               if (!m.reply_to_id) {
@@ -994,6 +1061,16 @@ const startShared = ({ load = true, appContainer = null } = {}) => {
           const pm = dead?.reply_to_id ? messages.get(dead.reply_to_id) : null;
           if (pm && pm.reply_count > 0) {
             pm.reply_count -= 1;
+          }
+          // ... and theirs going is one fewer
+          if (
+            viewKind === "user" &&
+            dead &&
+            !dead.reply_to_id &&
+            dead.user?.username?.toLowerCase() === userFilter
+          ) {
+            userTotal = Math.max(0, userTotal - 1);
+            widgets.forEach(fillUserHead);
           }
           widgets.forEach((w) => {
             if (pm) {
@@ -1638,8 +1715,12 @@ function renderInline(parent, text) {
 // ?tag=); left out, a page reads it from the address itself. `view` is the
 // tabbed view's name for ?view=…: "popular" (the ranking), "following" (the
 // moments of the people the viewer follows), "bookmarks" (what the viewer
-// kept); anything else is the plain feed.
-export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
+// kept); anything else is the plain feed. `user` is a username (lower case):
+// one user's page (/shoutbox/u/:username), which is neither.
+export function mountShoutbox(
+  rootEl,
+  { variant = "panel", tag, view, user } = {}
+) {
   const widget = { rootEl, variant, els: {}, destroyed: false };
 
   // Page variant: the host becomes a two-column grid (memos-style) holding
@@ -1648,10 +1729,11 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   let mount;
   if (variant === "page") {
     switchView(
-      VIEWS.includes(view) ? view : "feed",
+      user ? "user" : VIEWS.includes(view) ? view : "feed",
       tag === undefined
         ? new URLSearchParams(window.location.search).get("tag") || null
-        : tag || null
+        : tag || null,
+      { user: user || null }
     );
     tagListPromise = null;
     rootEl.classList.add("shoutbox-page-grid");
@@ -1683,8 +1765,11 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
   // X's own header, on every width: the Latest / Popular / Following /
   // Bookmarks tabs (until here only the narrow screens had them, so on the
   // wider ones no view but the feed could be reached). The two personal ones
-  // are hidden again where there is nothing to show (syncTabs)
-  if (variant === "page") {
+  // are hidden again where there is nothing to show (syncTabs). A user's
+  // page has no tabs: its header is the user (buildUserHead).
+  if (variant === "page" && viewKind === "user") {
+    widget.els.userHead = buildUserHead(widget);
+  } else if (variant === "page") {
     const tabs = el("nav", "shoutbox__tabs");
     tabs.setAttribute("aria-label", i18n("shoutbox.tabs_label"));
     tabs.appendChild(
@@ -1760,8 +1845,9 @@ export function mountShoutbox(rootEl, { variant = "panel", tag, view } = {}) {
     // X-style timeline: composer on top, feed below. The zero-height popovers
     // wrap sits right after the composer so the emoji/mention popovers anchor
     // just underneath it. A tag view's card is the timeline's first block.
-    // The narrow screens' tabs sit above the composer.
-    mount.appendChild(widget.els.tabs);
+    // The tabs sit above the composer — a user's page has the user's header
+    // in their place, and no composer.
+    mount.appendChild(widget.els.tabs || widget.els.userHead);
     mount.appendChild(foot);
     mount.appendChild(popovers);
     if (widget.els.tagView) {
@@ -4105,8 +4191,10 @@ function renderSide(widget) {
         img.loading = "lazy";
         rowEl.appendChild(img);
       }
+      // the name leads to the user's moments, not to the forum profile
+      // (the profile links to the moments in its turn)
       const a = makeLink(
-        `/u/${esc(user?.username).toLowerCase()}`,
+        `/shoutbox/u/${esc(user?.username).toLowerCase()}`,
         "shoutbox-side__name"
       );
       a.textContent = esc(user?.username);
@@ -4249,6 +4337,71 @@ function syncTabs() {
       }
     });
   }
+}
+
+// ── one user's page (/shoutbox/u/:username) ─────────────────────────────────
+// X's profile header, small: the way back to the board, the picture, the
+// name and the handle, how many moments, and the way to the forum profile.
+// The back link is built once; the row is drawn again whole each time it is
+// filled — at the mount with what the address knows (the handle), and when
+// the page's first page says who the user is.
+function fillUserHead(widget) {
+  const head = widget.els.userHead;
+  if (!head) {
+    return;
+  }
+  const u = profileUser;
+  const username = esc(u?.username || userFilter);
+  const profileHref = `/u/${username.toLowerCase()}`;
+  const row = el("div", "shoutbox__userhead-row");
+  if (u?.avatar_template) {
+    const img = el("img", "shoutbox__userhead-avatar");
+    img.src = u.avatar_template.replace("{size}", "144");
+    img.alt = "";
+    row.appendChild(img);
+  } else {
+    // the column must hold, or the header folds into it
+    row.appendChild(goneAvatar("shoutbox__userhead-avatar"));
+  }
+  const who = el("div", "shoutbox__userhead-who");
+  if (u?.name) {
+    who.appendChild(el("div", "shoutbox__userhead-name", u.name));
+  }
+  who.appendChild(el("div", "shoutbox__userhead-handle", `@${username}`));
+  const meta = el("div", "shoutbox__userhead-meta");
+  // the count and the profile link are the first page's to give: until it
+  // lands nothing is claimed, and for a name that is nobody's nothing is
+  // linked
+  if (u && !userMissing) {
+    meta.appendChild(
+      el(
+        "span",
+        "shoutbox__userhead-count",
+        i18n("shoutbox.user_moments", { count: userTotal })
+      )
+    );
+  }
+  if (u) {
+    const profile = makeLink(profileHref, "shoutbox__userhead-profile");
+    profile.textContent = i18n("shoutbox.view_profile");
+    meta.appendChild(profile);
+  }
+  who.appendChild(meta);
+  row.appendChild(who);
+  head.querySelector(".shoutbox__userhead-row")?.replaceWith(row);
+}
+
+function buildUserHead(widget) {
+  const head = el("section", "shoutbox__userhead");
+  const back = makeLink("/shoutbox", "shoutbox__userhead-back");
+  back.innerHTML = iconHTML("chevron-left");
+  back.appendChild(el("span", null, i18n("shoutbox.back_to_moments")));
+  back.title = i18n("shoutbox.back_to_moments");
+  head.appendChild(back);
+  head.appendChild(el("div", "shoutbox__userhead-row"));
+  widget.els.userHead = head;
+  fillUserHead(widget);
+  return head;
 }
 
 // How far the page has to move, one way, before the tabs take it as a
@@ -4440,14 +4593,22 @@ function showEmptyState(widget) {
   widget.els.list.insertBefore(buildEmptyState(), widget.els.sentinel || null);
 }
 
-// What an empty personal view says. A visitor who is not signed in gets the
-// way in (X's Following tab does the same); an empty bookmarks view says how
-// to keep a moment; a following view with nobody followed offers three people
-// to start with.
+// What an empty view says besides the feed's own "nothing yet". A visitor
+// who is not signed in gets the way in on a personal view (X's Following tab
+// does the same); an empty bookmarks view says how to keep a moment; a
+// following view with nobody followed offers three people to start with; a
+// user's page without moments — or without the user — says so.
 function buildEmptyState() {
   const li = el("li", "shoutbox__msg shoutbox__msg--state");
-  const line = (key) =>
-    li.appendChild(el("div", "shoutbox__msg-text", i18n(key)));
+  const line = (key, vars) =>
+    li.appendChild(el("div", "shoutbox__msg-text", i18n(key, vars)));
+  if (viewKind === "user") {
+    line(userMissing ? "shoutbox.user_not_found" : "shoutbox.empty_user", {
+      // the server spells the name (the address may not), when there is a user
+      username: profileUser?.username || userFilter,
+    });
+    return li;
+  }
   if (!isPersonalView()) {
     li.appendChild(el("div", "shoutbox__msg-text", i18n("shoutbox.empty")));
     return li;
@@ -4804,10 +4965,11 @@ function renderFoot(widget) {
   const foot = widget.els.foot;
   syncTabs();
 
-  // The bookmarks view has no composer — X's bookmarks page has none: what
-  // is kept is read, not written. (A draft typed elsewhere keeps: it is
-  // saved as typed and comes back with the next composer.)
-  const noComposer = viewKind === "bookmarks";
+  // The bookmarks view and a user's page have no composer — X's bookmarks
+  // page and other people's profiles have none: what is kept, or whose it
+  // is, is read, not written. (A draft typed elsewhere keeps: it is saved as
+  // typed and comes back with the next composer.)
+  const noComposer = viewKind === "bookmarks" || viewKind === "user";
 
   // Rebuilding the composer on every poll would wipe drafts mid-typing — only
   // rebuild when the viewer's capabilities actually change.

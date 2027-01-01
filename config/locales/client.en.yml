@@ -113,6 +113,15 @@ en:
       signin_bookmarks: "Log in to see your bookmarks."
       log_in: "Log in"
       find_people: "Find more people"
+      user_nav: "Moments"
+      user_title: "@{{username}} — Moments"
+      back_to_moments: "Back to Moments"
+      user_moments:
+        one: "{{count}} moment"
+        other: "{{count}} moments"
+      view_profile: "View profile"
+      empty_user: "@{{username}} hasn’t posted any moments yet."
+      user_not_found: "There is no user called @{{username}}."
       search_results:
         one: "{{count}} result for “{{term}}”"
         other: "{{count}} results for “{{term}}”"

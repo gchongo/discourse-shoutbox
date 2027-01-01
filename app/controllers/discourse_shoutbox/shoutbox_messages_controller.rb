@@ -135,6 +135,10 @@ module DiscourseShoutbox
     #                     and the viewer's own, as on X; signed-in only
     #   ?feed=bookmarks   the viewer's bookmarks, newest kept first (its own
     #                     shape: bookmarks_payload); signed-in only
+    #   ?username=name    one user's moments (/shoutbox/u/:username), with
+    #                     who they are (`profile_user`) and how many they
+    #                     posted (`total`) on the first page; no such user is
+    #                     a 404
     #
     # `more` says whether another page follows; `before` is the cursor to
     # ask for it with.
@@ -146,12 +150,18 @@ module DiscourseShoutbox
       ensure_logged_in if @feed
       return render json: bookmarks_payload if @feed == "bookmarks"
 
+      @profile_user =
+        User.find_by_username(params[:username].to_s) if params[:username].present?
+      raise Discourse::NotFound if params[:username].present? && @profile_user.nil?
+
       # stored tag names are the lower-cased hashtags
       @tag_filter = params[:tag].to_s.presence&.downcase
 
       base =
         if @feed == "following"
           ShoutboxMessage.where(user_id: followed_ids(current_user))
+        elsif @profile_user
+          ShoutboxMessage.where(user_id: @profile_user.id)
         elsif @tag_filter
           ShoutboxMessage.where("? = ANY (tags)", @tag_filter)
         else
@@ -196,16 +206,27 @@ module DiscourseShoutbox
           payload[:following_ids] = followed_ids(current_user)
           payload[:following_count] = follow_count(current_user)
         end
+        if @profile_user
+          # who the page is for, and how many moments they have in all
+          payload[:profile_user] = {
+            username: @profile_user.username,
+            name: @profile_user.name,
+            avatar_template: @profile_user.avatar_template,
+          }
+          payload[:total] = base.where(reply_to_id: nil).count
+        end
       end
       # a tag view also learns which site tag it is showing
       payload[:tag] = site_tag(@tag_filter) if @tag_filter
       render json: payload
     end
 
-    # GET /shoutbox/search.json?q=words[&before_id=N] — every moment whose
-    # text holds the words, newest first, paged the way the board pages.
-    # Replies are reached through the moment they answer, so only moments
-    # are searched. `total` counts every match, for the results line.
+    # GET /shoutbox/search.json?q=words[&before_id=N][&username=name] — every
+    # moment whose text holds the words, newest first, paged the way the board
+    # pages. Replies are reached through the moment they answer, so only
+    # moments are searched. `total` counts every match, for the results line.
+    # A search on a user's page stays within that user's moments
+    # (?username=), as a search on an X profile does; no such user is a 404.
     def search
       return raise Discourse::InvalidAccess if current_user.blank? && !SiteSetting.shoutbox_anonymous_view
 
@@ -221,6 +242,11 @@ module DiscourseShoutbox
 
       q = params[:q].to_s.strip
       scope = ShoutboxMessage.where(reply_to_id: nil)
+      if params[:username].present?
+        profile_user = User.find_by_username(params[:username].to_s)
+        raise Discourse::NotFound unless profile_user
+        scope = scope.where(user_id: profile_user.id)
+      end
       if q.present?
         pattern = "%#{ShoutboxMessage.sanitize_sql_like(q)}%"
         scope = scope.where("message ILIKE ?", pattern)

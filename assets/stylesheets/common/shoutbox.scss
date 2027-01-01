@@ -691,6 +691,107 @@
   }
 }
 
+// ── 5c. one user's page header (/shoutbox/u/:username) ───────────────────────
+// X's profile header, small: the way back to the board over a row of the
+// picture, the name and the handle, how many moments and the way to the forum
+// profile. The first block of that timeline and framed like the composer — a
+// card to read, not a message card. (It sits where the tabs do, and is not
+// sticky: one person's moments are one scroll, with the way back at their
+// top.)
+.shoutbox__userhead {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-5) var(--space-4);
+  background: var(--shoutbox-surface-raised);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius);
+}
+
+// "Back to Moments" — the tag view's link voice, a leading chevron
+.shoutbox__userhead-back {
+  @include shoutbox-text-link;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 0.35em;
+  min-height: 2rem;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+  white-space: nowrap;
+
+  .d-icon {
+    font-size: 0.85em;
+  }
+}
+
+.shoutbox__userhead-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+// the picture, a step up from a card's own
+.shoutbox__userhead-avatar {
+  flex-shrink: 0;
+  width: 3.5rem;
+  height: 3.5rem;
+  object-fit: cover;
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-avatar);
+}
+
+.shoutbox__userhead-who {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.shoutbox__userhead-name {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-lg);
+  font-weight: 600;
+  letter-spacing: var(--shoutbox-tracking-heading);
+  line-height: 1.25;
+  color: var(--shoutbox-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shoutbox__userhead-handle {
+  overflow: hidden;
+  font-size: var(--shoutbox-text-md);
+  color: var(--shoutbox-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+// "12 moments   View profile" — a gap between them and no dot: on the
+// narrowest screens the link wraps to a line of its own, where a leading
+// separator would dangle (the link alone, for a name that is nobody's)
+.shoutbox__userhead-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--space-3);
+  margin-top: 0.2rem;
+  font-size: var(--shoutbox-text-sm);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+}
+
+.shoutbox__userhead-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.shoutbox__userhead-profile {
+  @include shoutbox-text-link;
+}
+
 .shoutbox__login {
   display: block;
   padding: var(--space-2) 0;
@@ -3018,9 +3119,16 @@ html.shoutbox-layer-open {
     height: 200px;
   }
 
-  // the composer card and a tag view's card take the theme's phone card padding
+  // the composer card and a tag view's card take the theme's phone card
+  // padding
   :is(.shoutbox--page > .shoutbox__foot, .shoutbox__tagview) {
     padding: var(--space-3) var(--space-4);
+  }
+
+  // a user's header the same on the sides, and a little tighter above and
+  // below (its back link and picture carry the height)
+  .shoutbox__userhead {
+    padding: var(--space-1) var(--space-4) var(--space-3);
   }
 
   .shoutbox__send.btn {

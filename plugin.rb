@@ -161,6 +161,11 @@ after_initialize do
       # and a crawler the moment itself.
       get "/m/:id" => "shoutbox_messages#page",
           constraints: { id: /\d+/ }
+      # one user's moments (/shoutbox/u/:username) need the shell on a full
+      # load too — the client route reads the name out of the URL and asks
+      # the list for it (the same username form core's own profile routes take)
+      get "/u/:username" => "shoutbox_messages#index",
+          constraints: { username: RouteFormat.username }
       # the board itself, a page at a time — and the viewer's two personal
       # feeds through the same route (?feed=following: the moments of the
       # people they follow; ?feed=bookmarks: what they kept)
