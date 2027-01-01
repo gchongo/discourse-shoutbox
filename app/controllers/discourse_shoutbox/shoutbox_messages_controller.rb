@@ -18,6 +18,18 @@ module DiscourseShoutbox
     # the moments of the people they follow, and what they kept
     FEEDS = %w[following bookmarks].index_by(&:itself).freeze
 
+    # An address in a moment's text, read the way the client reads it (its
+    # own splitter for links — the same characters end one), so the two
+    # sides agree on which link a topic's card belongs to
+    TOPIC_LINK_URL_RE = %r{(?:https?://|www\.)[^\p{Space}<>"`]+}i.freeze
+    # what the client leaves off the end of a link (its splitUrl)
+    TOPIC_LINK_TAIL_RE = /[.,!?;:、。，！？；：…]+\z/.freeze
+    TOPIC_LINK_PAIRS = [[")", "("], ["]", "["], ["）", "（"]].freeze
+    # how many addresses one page looks up for topic cards, and how many
+    # cards one moment shows
+    TOPIC_LINKS_LOOKUP = 50
+    TOPIC_LINKS_SHOWN = 2
+
     # HTML requests (GET /shoutbox) serve the Ember app shell — the frontend
     # route-map turns the URL into the full-page board. JSON requests get data.
     def index
@@ -673,6 +685,7 @@ module DiscourseShoutbox
           [records]
         end
       media = upload_media(list)
+      links = topic_links(list)
       liked_ids = liked_ids_for(list)
       bookmarked_ids = bookmarked_ids_for(list)
       result =
@@ -682,6 +695,7 @@ module DiscourseShoutbox
             scope: guardian,
             root: false,
             media: media[record.id] || {},
+            topic_links: links[record.id] || {},
             liked_ids: liked_ids,
             bookmarked_ids: bookmarked_ids,
           ).as_json
@@ -743,6 +757,96 @@ module DiscourseShoutbox
           end
         out[record.id] = found.to_h unless found.empty?
       end
+    end
+
+    # The site topics a batch of moments links to, for their link cards (X's
+    # link preview, for the forum's own topics): record id => { the address
+    # as it stands in the text => { title, excerpt, replies, likes, category,
+    # url } }, at most TOPIC_LINKS_SHOWN a moment. Which topics the viewer
+    # may see is core's own local-link rule (Oneboxer.local_topic: the
+    # viewer's guardian, and never a private message); an address that
+    # leads nowhere or to something the viewer may not see gets no card, and
+    # stays the plain link it was. Two queries at most: the topics (with
+    # their categories), nothing more.
+    def topic_links(records)
+      tokens =
+        records
+          .map do |record|
+            [
+              record.id,
+              record.message.to_s.scan(TOPIC_LINK_URL_RE).map { |t| topic_link_address(t) }.reject(&:empty?),
+            ]
+          end
+          .to_h
+      looked = tokens.values.flatten.uniq.first(TOPIC_LINKS_LOOKUP)
+      return {} if looked.empty?
+
+      routes = looked.to_h { |token| [token, topic_route_for(token)] }
+      topic_ids = routes.values.filter_map { |route| route && route[:topic_id] }.uniq
+      guardian = Guardian.new(current_user)
+      topics =
+        Topic
+          .where(id: topic_ids)
+          .includes(:category)
+          .reject { |topic| topic.private_message? || !guardian.can_see_topic?(topic) }
+          .index_by(&:id)
+
+      tokens.each_with_object({}) do |(id, list), out|
+        shown = {}
+        cards =
+          list.filter_map do |token|
+            route = routes[token]
+            topic = route && topics[route[:topic_id]]
+            # one topic, one card — however many ways it is addressed
+            next if !topic || shown.key?(topic.id)
+            shown[topic.id] = true
+            [token, topic_link_card(topic, route)]
+          end
+        out[id] = cards.first(TOPIC_LINKS_SHOWN).to_h unless cards.empty?
+      end
+    end
+
+    # The address inside a link token, as the client makes the link (its
+    # splitUrl, repeated here so the two sides agree on the address): the
+    # sentence's punctuation after it stays out, and so does a closing
+    # bracket the address never opened
+    def topic_link_address(token)
+      url = token.sub(TOPIC_LINK_TAIL_RE, "")
+      TOPIC_LINK_PAIRS.each do |close, open|
+        while url.end_with?(close) && url.count(close) > url.count(open)
+          url = url[0...-1]
+        end
+      end
+      url
+    end
+
+    # The topic an address leads to when it is one of this site's topic
+    # pages, read by core's own lookup (Discourse.route_for — what its local
+    # link previews use); any other address is nothing. An address without
+    # a scheme is taken as the client takes it, with https://.
+    def topic_route_for(token)
+      route =
+        Discourse.route_for(
+          token.match?(/\Awww\./i) ? "https://#{token}" : token
+        )
+      return if !route || route[:controller] != "topics" || route[:action] != "show"
+
+      topic_id = (route[:id] || route[:topic_id]).to_i
+      { topic_id: topic_id, post_number: route[:post_number].to_i } if topic_id.positive?
+    end
+
+    # What a card says: the topic's title and stored excerpt (the topic lists'
+    # own, topics.excerpt), how many replies and likes it has, its category,
+    # and the way to it — the post the address named, when it named one
+    def topic_link_card(topic, route)
+      {
+        title: topic.title,
+        excerpt: topic.excerpt,
+        replies: [topic.posts_count.to_i - 1, 0].max,
+        likes: topic.like_count.to_i,
+        category: topic.category&.name,
+        url: topic.relative_url(route[:post_number]),
+      }
     end
 
     # Only accept hex color strings; anything else is dropped. Posting with a

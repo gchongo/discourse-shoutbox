@@ -2340,6 +2340,116 @@ html.shoutbox-layer-open {
   }
 }
 
+// ── 10b. topic link cards ────────────────────────────────────────────────────
+// A moment that addresses a topic of this forum shows a card for it after
+// the text and the pictures (X's link preview): the topic's category, its
+// title, the first post's excerpt and its counts — the whole card is one
+// link. A card inside a card, so flatter than one: no lift and no press
+// travel, the hover tint alone says where it goes. It takes the text's
+// width, the pictures' resting stretch.
+.shoutbox__linkcards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.shoutbox__linkcard {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  padding: var(--space-3) var(--space-4);
+  color: var(--shoutbox-text);
+  text-decoration: none;
+  background: var(--shoutbox-surface-sunken);
+  border: 1px solid var(--shoutbox-border);
+  border-radius: var(--shoutbox-radius-md);
+  transition:
+    background-color var(--shoutbox-motion),
+    border-color var(--shoutbox-motion);
+
+  &:hover,
+  &:focus-visible {
+    background: var(--shoutbox-hover);
+    border-color: var(--shoutbox-border-strong);
+    color: var(--shoutbox-text);
+  }
+
+  &:active {
+    background: var(--shoutbox-pressed);
+  }
+}
+
+.shoutbox__linkcard-site {
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+}
+
+.shoutbox__linkcard-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--shoutbox-text-md);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: var(--shoutbox-tracking-body);
+  color: var(--shoutbox-text);
+  overflow-wrap: anywhere;
+}
+
+.shoutbox__linkcard-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: var(--shoutbox-text-sm);
+  line-height: 1.5;
+  color: var(--shoutbox-muted);
+  overflow-wrap: anywhere;
+}
+
+.shoutbox__linkcard-meta {
+  display: inline-flex;
+  gap: var(--space-3);
+  margin-top: var(--space-1);
+  font-size: var(--shoutbox-text-xs);
+  line-height: 1.5;
+  color: var(--shoutbox-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.shoutbox__linkcard-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2em;
+
+  .d-icon {
+    font-size: 0.9em;
+    color: var(--shoutbox-subtle);
+  }
+}
+
+// the detail page's message is not a card: its cards sit at the column
+// level, after the pictures, and line up with the text (the stats strip's
+// inset)
+.shoutbox-detail__linkcards {
+  margin: var(--space-2) 0 0 var(--shoutbox-gutter);
+}
+
+// a moment whose words all left for their cards (it was the address alone)
+// has no text block to show: the cards follow the name row, as a picture
+// does. The JS marks the block (.is-empty, collapseEmptyText) — never a
+// block that holds anything, a picture above all
+:is(
+  .shoutbox__text,
+  .shoutbox__reply-content,
+  .shoutbox-detail__content
+).is-empty {
+  display: none;
+}
+
 // ── 11. sidebar cards ────────────────────────────────────────────────────────
 // The theme card recipe: raised, hairline, card radius. Not interactive, so
 // no hover or press.

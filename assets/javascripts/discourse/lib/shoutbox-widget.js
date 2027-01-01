@@ -103,6 +103,10 @@ let siteTagInfo = null;
 // The tags of the message on the render stack (renderRichText): a #word is
 // a link only when the server accepted it as one of them
 let renderTags = new Set();
+// The site topics the message on the render stack links to, as the server
+// resolved them for the viewer: the address as it stands in the text => its
+// card. An address with a card leaves the text — the card stands for it
+let renderLinkCards = new Map();
 // The search box's words — the sidebar's box (wide screens; the narrow ones
 // have none). While set, the list shows what the server finds for them, over
 // the whole board.
@@ -1238,6 +1242,14 @@ function appendTextWithLinks(parent, text) {
       return;
     }
     const { url, tail } = splitUrl(part);
+    // a topic's card (appendLinkCards) stands for its address: the address
+    // leaves the text, and only what was not part of it stays
+    if (renderLinkCards.has(url)) {
+      if (tail) {
+        parent.appendChild(document.createTextNode(tail));
+      }
+      return;
+    }
     const a = makeLink(
       /^www\./i.test(url) ? `https://${url}` : url,
       "shoutbox__link"
@@ -1279,11 +1291,22 @@ const appendTextWithEmoji = (parent, text) => {
 // `media` (the serializer's upload:// short url → { url, width, height })
 // reserves each image's box before the file decodes. `tags` are the
 // message's own (the serializer's): they decide which #words are links.
-// Rendering is synchronous, so the set rides in a module variable down the
-// chain (appendTextWithTag) instead of a parameter on six functions.
-function renderRichText(parent, text, media = null, tags = []) {
+// `linkCards` (the serializer's topic_links) are the site topics the text
+// addresses: those addresses leave the text for the cards drawn after it
+// (appendLinkCards). Rendering is synchronous, so the sets ride in module
+// variables down the chain (appendTextWithTag, appendTextWithLinks) instead
+// of a parameter on six functions.
+function renderRichText(
+  parent,
+  text,
+  media = null,
+  tags = [],
+  linkCards = null
+) {
   const outer = renderTags;
+  const outerCards = renderLinkCards;
   renderTags = new Set(tags || []);
+  renderLinkCards = new Map(Object.entries(linkCards || {}));
   try {
     text.split(QUOTE_SPLIT).forEach((part) => {
       if (!part) {
@@ -1298,7 +1321,7 @@ function renderRichText(parent, text, media = null, tags = []) {
           bq.appendChild(el("div", "shoutbox__quote-author", `@${q[1]}`));
         }
         const body = el("div", "shoutbox__quote-body");
-        renderRichText(body, q[2].trim(), media, tags);
+        renderRichText(body, q[2].trim(), media, tags, linkCards);
         bq.appendChild(body);
         parent.appendChild(bq);
         return;
@@ -1307,7 +1330,99 @@ function renderRichText(parent, text, media = null, tags = []) {
     });
   } finally {
     renderTags = outer;
+    renderLinkCards = outerCards;
   }
+}
+
+// ── topic link cards ─────────────────────────────────────────────────────────
+// A moment that addresses a topic of this forum carries a card for it after
+// the text and pictures, the way X previews a link: the category, the title,
+// the first post's excerpt and the counts, the whole card one link to the
+// topic. The server names the addresses that have a card, and only for
+// topics the viewer may see — any other address stays the link it was.
+function buildLinkCard(card) {
+  const a = makeLink(card.url, "shoutbox__linkcard");
+  if (card.category) {
+    a.appendChild(el("span", "shoutbox__linkcard-site", card.category));
+  }
+  const title = el("span", "shoutbox__linkcard-title", card.title);
+  a.appendChild(title);
+  if (card.excerpt) {
+    // the stored excerpt is escaped text with entities (&hellip;) and line
+    // breaks — core's topic lists render it as HTML; here it stays text, so
+    // the entities are decoded into the characters they name, and the lines
+    // fold into one (the card clamps to two)
+    a.appendChild(
+      el("span", "shoutbox__linkcard-excerpt", decodeEntities(card.excerpt))
+    );
+  }
+  const meta = el("span", "shoutbox__linkcard-meta");
+  if (card.replies > 0) {
+    meta.appendChild(
+      linkCardStat(
+        "far-comment",
+        card.replies,
+        i18n("shoutbox.side_replies", { n: card.replies })
+      )
+    );
+  }
+  if (card.likes > 0) {
+    meta.appendChild(
+      linkCardStat(
+        "far-heart",
+        card.likes,
+        i18n("shoutbox.side_likes", { n: card.likes })
+      )
+    );
+  }
+  // a topic with nothing counted yet shows no empty row of counts
+  if (meta.childNodes.length > 0) {
+    a.appendChild(meta);
+  }
+  return a;
+}
+
+// a card's count: an icon and its number, the sidebar's excerpt stats' way,
+// the count spelled out for the pointer and assistive tech
+function linkCardStat(icon, n, title) {
+  const stat = el("span", "shoutbox__linkcard-stat");
+  stat.title = title;
+  stat.innerHTML = iconHTML(icon);
+  stat.appendChild(el("span", "number", String(n)));
+  return stat;
+}
+
+function appendLinkCards(parent, m) {
+  const cards = Object.values(m.topic_links || {});
+  if (cards.length === 0) {
+    return;
+  }
+  const wrap = el("div", "shoutbox__linkcards");
+  cards.forEach((card) => wrap.appendChild(buildLinkCard(card)));
+  parent.appendChild(wrap);
+}
+
+// A moment that was nothing but the address — or addresses — its cards now
+// stand for has no words left: its text block goes (the stylesheet's
+// .is-empty), so the cards follow the name row with no blank line between.
+// Nothing may be in it but empty lines — a picture, an emoji or a quote
+// keeps the block, whatever its words. Called BEFORE the cards join (a
+// block that holds them is never empty).
+function collapseEmptyText(block) {
+  const bare = [...block.querySelectorAll("*")].every(
+    (n) => n.classList.contains("shoutbox__line") && !n.childNodes.length
+  );
+  if (bare && !block.textContent.trim()) {
+    block.classList.add("is-empty");
+  }
+}
+
+// &hellip; → …, &amp; → & — the one-way decode of escaped excerpt text
+// (textarea: entities become characters; nothing is parsed as markup)
+function decodeEntities(text) {
+  const ta = document.createElement("textarea");
+  ta.innerHTML = text;
+  return ta.value.replace(/\s+/g, " ").trim();
 }
 
 // Resolve an image markdown URL to a safe src: Discourse upload:// short
@@ -2258,9 +2373,17 @@ function buildRow(widget, m, { animate = false, tag = "li" } = {}) {
   if (m.color) {
     text.style.color = m.color;
   }
-  renderRichText(text, esc(m.message), m.media, m.tags);
+  // The home panel is a preview of the board (three lines of each moment):
+  // its links stay links, and the cards are for the board itself
+  const linkCards = widget.variant === "panel" ? null : m.topic_links;
+  renderRichText(text, esc(m.message), m.media, m.tags, linkCards);
   // no folding: 200 chars max ≈ a handful of lines — always show the full text
   body.appendChild(text);
+  // the cards of the topics the text addresses, after the text and pictures
+  if (linkCards) {
+    appendLinkCards(body, m);
+    collapseEmptyText(text);
+  }
   // a reply listed as a card of its own (the bookmarks view keeps replies
   // too) says whom it answers, the way a deep reply does on the detail page
   if (tag === "li" && m.reply_to_id && m.reply_to_username) {
@@ -3177,7 +3300,15 @@ function openReplyModal(widget, m, opts = {}) {
   card.appendChild(who);
 
   const content = el("div", "shoutbox__reply-content");
-  renderRichText(content, parent.message || "", parent.media, parent.tags);
+  renderRichText(
+    content,
+    parent.message || "",
+    parent.media,
+    parent.tags,
+    parent.topic_links
+  );
+  collapseEmptyText(content);
+  appendLinkCards(content, parent);
   card.appendChild(content);
 
   if (!gone) {
@@ -4246,9 +4377,14 @@ function plainExcerpt(text) {
     .trim();
 }
 
-// One-line plain-text excerpt for the sidebar "Popular" rows.
+// One-line plain-text excerpt for the sidebar "Popular" rows. An address
+// that has a topic's card on the board is not words: it leaves the excerpt.
 function excerptFor(m) {
-  return plainExcerpt(m.message).slice(0, 80);
+  let text = plainExcerpt(m.message);
+  Object.keys(m.topic_links || {}).forEach((url) => {
+    text = text.split(url).join(" ");
+  });
+  return text.replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
 // Render excerpt text into a node, turning :emoji: shortcodes into tiny
@@ -4552,8 +4688,9 @@ function updateSentinel(widget) {
         ? i18n("shoutbox.more_retry")
         : moreAvailable
           ? ""
-          : // a search that found nothing says so in its note already
-            searchQuery && searchTotal === 0
+          : // a search that found nothing, or a user's page for nobody, says
+            // so in its note already
+            (searchQuery && searchTotal === 0) || userMissing
             ? ""
             : i18n("shoutbox.more_end");
   li.classList.toggle("is-error", loaded && failed);
@@ -5640,7 +5777,8 @@ export function mountShoutboxDetail(rootEl, { id }) {
     }
 
     const content = el("div", "shoutbox-detail__content");
-    renderRichText(content, m.message || "", m.media, m.tags);
+    renderRichText(content, m.message || "", m.media, m.tags, m.topic_links);
+    collapseEmptyText(content);
     cardCol.appendChild(content);
     grid.appendChild(cardCol);
     parent.appendChild(grid);
@@ -5652,6 +5790,13 @@ export function mountShoutboxDetail(rootEl, { id }) {
     const dm = content.querySelector(".shoutbox__media");
     if (dm) {
       parent.appendChild(dm);
+    }
+    // the topic cards follow the pictures, at the column level too, and
+    // take the text's width
+    const cardsHost = el("div", "shoutbox-detail__linkcards");
+    appendLinkCards(cardsHost, m);
+    if (cardsHost.firstChild) {
+      parent.appendChild(cardsHost);
     }
 
     // X-style stats strip: comment (opens the reply modal), like, bookmark,

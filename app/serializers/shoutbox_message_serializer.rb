@@ -18,7 +18,8 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
              :reply_count,
              :reply_to_username,
              :tags,
-             :media
+             :media,
+             :topic_links
 
   has_one :user, serializer: ::BasicUserSerializer, embed: :objects
 
@@ -28,6 +29,14 @@ class ShoutboxMessageSerializer < ::ApplicationSerializer
   # read through `options` (there is no `instance_options`).
   def media
     options[:media] || {}
+  end
+
+  # The site topics the text links to, for their cards: the address as it
+  # stands in the text => { title, excerpt, replies, likes, category, url }.
+  # Resolved for a whole batch by the controller, the way `media` is — and
+  # the viewer's own: a topic they may not see is not in it.
+  def topic_links
+    options[:topic_links] || {}
   end
 
   def can_delete
